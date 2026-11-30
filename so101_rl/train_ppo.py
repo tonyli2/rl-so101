@@ -146,7 +146,8 @@ class LayoutCurriculumCallback(BaseCallback):
     def _on_step(self) -> bool:
         for done, info in zip(self.locals["dones"], self.locals["infos"]):
             cell = info.get("layout_cell", -1)
-            if done and 0 <= cell < len(self.outcomes):
+            # Near-grasp starts skip the approach, so they would make a cell look easier than it is.
+            if done and 0 <= cell < len(self.outcomes) and not info.get("pregrasp", False):
                 self.outcomes[cell].append(float(info.get("is_success", False)))
         return True
 
@@ -158,6 +159,34 @@ class LayoutCurriculumCallback(BaseCallback):
             self.logger.record("layout/worst_cell_success", float(np.min(seen)))
             self.logger.record("layout/mean_cell_success", float(np.mean(seen)))
         self.logger.record("layout/max_weight_ratio", float(w.max() / w.min()))
+
+
+class PregraspCallback(BaseCallback):
+    """Near-grasp starts: hold the share of training episodes that start over the cube at ``p0``
+    until ``start`` steps, then decay it linearly to 0 at ``end``, so training finishes on the
+    normal start distribution. Their success is logged separately (rollout/pregrasp_success)."""
+
+    def __init__(self, p0: float, start: int, end: int):
+        super().__init__()
+        self.p0, self.start, self.end = p0, start, max(end, start + 1)
+        self.outcomes: list[float] = []
+
+    def prob(self) -> float:
+        return self.p0 * float(np.clip(1 - (self.num_timesteps - self.start) / (self.end - self.start), 0.0, 1.0))
+
+    def _on_rollout_start(self) -> None:
+        p = self.prob()
+        self.training_env.set_attr("pregrasp_prob", p)
+        self.logger.record("train/pregrasp_prob", p)
+        if self.outcomes:
+            self.logger.record("rollout/pregrasp_success", float(np.mean(self.outcomes)))
+            self.outcomes = []
+
+    def _on_step(self) -> bool:
+        for done, info in zip(self.locals["dones"], self.locals["infos"]):
+            if done and info.get("pregrasp", False):
+                self.outcomes.append(float(info.get("is_success", False)))
+        return True
 
 
 class EvalCallback(BaseCallback):
@@ -233,7 +262,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--quick-eval", action="store_true", help="evaluate on the 5 validation starts only (smoke tests)")
     parser.add_argument("--randomize", nargs="*", metavar="FACTOR",
-                        choices=("texture", "lighting", "camera", "friction", "actuator", "appearance", "calibration"),
+                        choices=("texture", "lighting", "camera", "friction", "actuator", "appearance", "calibration",
+                                 "soft_light"),
                         help="randomized condition: resample these factors every training episode "
                              "(no names = all four). Evaluation stays nominal; sweeps are separate.")
     parser.add_argument("--randomize-ranges", type=Path, default=HERE / "randomization_ranges.json",
@@ -261,6 +291,17 @@ def main() -> None:
     parser.add_argument("--hard-layouts", type=float, metavar="MIX", default=None,
                         help="sample cube positions by per-cell failure rate (LayoutCurriculumCallback); "
                              "MIX = uniform share of the draw (e.g. 0.5)")
+    parser.add_argument("--pregrasp", type=float, metavar="P", default=None,
+                        help="start this share of training episodes with the open gripper over the cube "
+                             "(PregraspCallback), held until the warm-up ends, then decayed to 0 at "
+                             "--pregrasp-until x --steps; evaluations always use normal starts")
+    parser.add_argument("--pregrasp-until", type=float, default=0.5, metavar="FRACTION")
+    parser.add_argument("--pregrasp-height", type=float, nargs=2, default=(0.02, 0.08), metavar=("LO", "HI"),
+                        help="metres above grasp height for near-grasp starts")
+    parser.add_argument("--pregrasp-xy", type=float, default=0.01, metavar="M",
+                        help="near-grasp starts begin up to +-M metres off the cube centre per axis; with M "
+                             "above ~1.5 cm a straight descent lands a jaw on the cube, so the policy has to "
+                             "re-centre first (the real-arm failure: jaws stuck on top of the cube)")
     parser.add_argument("--train-encoder", action="store_true",
                         help="also fine-tune the encoder heads (shared with the new critic, whose early "
                              "gradients can disturb the actor's features); default keeps them at BC")
@@ -286,6 +327,9 @@ def main() -> None:
         evals = {"val_exact": evals["val_exact"]}
     env_kwargs = train_bc.env_kwargs(episode_steps=args.episode_steps, start_joints=train_starts,
                                      start_jitter_deg=args.start_jitter, shaping_gamma=args.gamma)
+    if args.pregrasp:
+        env_kwargs.update(pregrasp_prob=args.pregrasp, pregrasp_height=tuple(args.pregrasp_height),
+                          pregrasp_xy=args.pregrasp_xy)
     if args.randomize is not None:
         factors = args.randomize or ["texture", "lighting", "camera", "friction"]
         ranges = {}
@@ -360,6 +404,18 @@ def main() -> None:
         grid = int(venv.get_attr("layout_grid")[0])
         callback = CallbackList([callback, LayoutCurriculumCallback(grid, mix=args.hard_layouts)])
         print(f"hard-layout sampling: {grid}x{grid} cube cells, {args.hard_layouts:.0%} uniform", flush=True)
+
+    if args.pregrasp:
+        pend = int(args.pregrasp_until * args.steps)
+        pcb = PregraspCallback(args.pregrasp, args.warmup_steps, pend)
+        # The first resets happen before any rollout callback: start on the schedule.
+        p_now = args.pregrasp * float(np.clip(1 - (resume_step - args.warmup_steps)
+                                              / max(1, pend - args.warmup_steps), 0.0, 1.0))
+        venv.set_attr("pregrasp_prob", p_now)
+        callback = CallbackList([callback, pcb])
+        print(f"near-grasp starts: {args.pregrasp:.0%} of episodes until {args.warmup_steps} steps, "
+              f"0% at {pend}; {args.pregrasp_height[0] * 100:.1f}-{args.pregrasp_height[1] * 100:.1f} cm "
+              f"above grasp height, up to {args.pregrasp_xy * 100:.1f} cm off centre", flush=True)
 
     if not args.train_encoder:  # actor MLP, action head and std fine-tune; the critic learns on BC features
         for p in encoder_params(model.policy):

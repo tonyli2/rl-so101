@@ -118,6 +118,17 @@ class Ranges:
     # lift/elbow error along (+1, -1), the direction the real calibration leaves least determined.
     joint_bias_deg: list | None = None
     joint_bias_lift_elbow_deg: float = 0.0
+    # "soft_light": the real scene is lit by diffuse room light off the white enclosure (faint shadows,
+    # evenly lit cube faces, a less saturated cube); the sim's directional lights cast dark shadows and
+    # shade the cube's faces hard (in the wrist view the gripper's shadow covers most of the cube).
+    # soft_light = (lo, hi) share of the directional light moved into the headlight's ambient (which
+    # casts no shadow); shadows_off_prob turns shadows off; cube_* ranges rescale the cube's
+    # HSV (hue shift in [0, 1] units). None / 0 = off.
+    soft_light: tuple | None = None
+    shadows_off_prob: float = 0.0
+    cube_hue_shift: tuple | None = None
+    cube_saturation_scale: tuple | None = None
+    cube_value_scale: tuple | None = None
     # Per-factor cap on strength (0-1), from the calibration pilot (calibrate_ranges.py): each
     # factor's ranges are scaled by curriculum strength x its cap.
     factor_strength: dict = field(default_factory=lambda: {"texture": 1.0, "lighting": 1.0,
@@ -163,6 +174,7 @@ class Randomizer:
         self.mat_rgba_all0, self.geom_rgba0 = m.mat_rgba.copy(), m.geom_rgba.copy()
         self.light_specular0, self.light_pos0 = m.light_specular.copy(), m.light_pos.copy()
         self.head_diffuse0 = m.vis.headlight.diffuse.copy()
+        self.light_ambient0, self.light_castshadow0 = m.light_ambient.copy(), m.light_castshadow.copy()
         self.appearance_mats = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_MATERIAL, n) for n in APPEARANCE_MATS}
 
     # --- sampling -----------------------------------------------------------------------------
@@ -173,7 +185,7 @@ class Randomizer:
         probability 1 - strength."""
         base = float(np.clip(strength, 0.0, 1.0))
         cap = {"texture": 1.0, "lighting": 1.0, "camera": 1.0, "friction": 1.0, "actuator": 1.0,
-               "appearance": 1.0, "calibration": 1.0, **ranges.factor_strength}
+               "appearance": 1.0, "calibration": 1.0, "soft_light": 1.0, **ranges.factor_strength}
         p: dict = {}
         n_lights = len(self.light_dir0)
         s = base * cap["texture"]
@@ -237,6 +249,19 @@ class Randomizer:
             if ranges.joint_bias_lift_elbow_deg:
                 bias[1:3] += s * rng.uniform(-1, 1) * ranges.joint_bias_lift_elbow_deg * np.array([1.0, -1.0])
             p["calibration"] = {"joint_bias_deg": bias.tolist()}
+        s = base * cap["soft_light"]
+        if "soft_light" in factors:  # drawn last so the other factors keep their random stream
+            q: dict = {}
+            if ranges.soft_light is not None:
+                q["softness"] = float(s * rng.uniform(*ranges.soft_light))
+            if ranges.shadows_off_prob:
+                q["shadows_off"] = bool(rng.random() < s * ranges.shadows_off_prob)
+            for key, rr, one in (("cube_hue_shift", ranges.cube_hue_shift, 0.0),
+                                 ("cube_saturation_scale", ranges.cube_saturation_scale, 1.0),
+                                 ("cube_value_scale", ranges.cube_value_scale, 1.0)):
+                if rr is not None:  # strength blends from the nominal value toward the drawn one
+                    q[key] = float(one + s * (rng.uniform(*rr) - one))
+            p["soft_light"] = q
         return p
 
     # --- applying -----------------------------------------------------------------------------
@@ -258,6 +283,7 @@ class Randomizer:
         m.mat_rgba[:], m.geom_rgba[:] = self.mat_rgba_all0, self.geom_rgba0
         m.light_specular[:], m.light_pos[:] = self.light_specular0, self.light_pos0
         m.vis.headlight.diffuse[:] = self.head_diffuse0
+        m.light_ambient[:], m.light_castshadow[:] = self.light_ambient0, self.light_castshadow0
 
     def _apply_camera(self, cam: int, c: dict) -> None:
         m = self.world.model
@@ -312,6 +338,24 @@ class Randomizer:
             m.actuator_forcerange[self.act] = self.forcerange0 * a.get("torque_scale", 1.0)
         if "appearance" in p:
             apply_appearance(m, self.appearance_mats, p["appearance"])
+        if "soft_light" in p:  # after appearance, which scales the lights it starts from
+            import colorsys
+
+            q = p["soft_light"]
+            soft = q.get("softness", 0.0)
+            if soft:
+                # MuJoCo's shadows also block a light's own ambient term, so the fill goes to the headlight
+                # ambient, which casts no shadow: shadows fade, total brightness stays about the same.
+                m.vis.headlight.ambient[:] = np.clip(m.vis.headlight.ambient + soft * m.light_diffuse.sum(0), 0, 1)
+                m.light_diffuse[:] *= 1 - soft
+            if q.get("shadows_off"):
+                m.light_castshadow[:] = 0
+            cube = self.appearance_mats["red_pla"]
+            if any(k in q for k in ("cube_hue_shift", "cube_saturation_scale", "cube_value_scale")):
+                h, sat, v = colorsys.rgb_to_hsv(*m.mat_rgba[cube, :3])
+                m.mat_rgba[cube, :3] = colorsys.hsv_to_rgb((h + q.get("cube_hue_shift", 0.0)) % 1,
+                                                           min(1, sat * q.get("cube_saturation_scale", 1.0)),
+                                                           min(1, v * q.get("cube_value_scale", 1.0)))
 
 
 # --- Tony's appearance protocol ---------------------------------------------------------------

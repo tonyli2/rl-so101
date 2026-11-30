@@ -55,6 +55,7 @@ CUBE = "red_cube"
 BOX = "box"
 TARGET = "reach_target"
 CUBE_HALF = 0.015
+PREGRASP_GRASP_Z = 0.012  # gripper-site height of a grasp (fingertips just above the table), as in make_scripted_dataset
 BOX_INNER_HALF = 0.045
 IN_BOX_MAX_HEIGHT = 0.06
 
@@ -622,6 +623,10 @@ class So101PickPlaceEnv(_So101TaskEnv):
         randomize: dict | None = None,
         fixed_factors: dict | None = None,
         layout_grid: int = 5,
+        pregrasp_prob: float = 0.0,
+        pregrasp_height: tuple[float, float] = (0.02, 0.08),
+        pregrasp_xy: float = 0.01,
+        pregrasp_roll_deg: float = 10.0,
         **kwargs,
     ):
         # Domain randomization (randomization.py), applied at every reset:
@@ -657,6 +662,17 @@ class So101PickPlaceEnv(_So101TaskEnv):
         # {"joints": q}) still overrides it.
         self.start_joints = None if start_joints is None else np.asarray(start_joints, dtype=np.float64)
         self.start_jitter = np.deg2rad(start_jitter_deg)
+        # Near-grasp starts (exploration aid for cube positions PPO rarely grasps): with probability
+        # pregrasp_prob (set per rollout by train_ppo's PregraspCallback) an episode starts with the
+        # open gripper pointing down over the cube, pregrasp_height metres above grasp height,
+        # +-pregrasp_xy off centre and +-pregrasp_roll_deg off the jaw-aligned roll. Off (0) by
+        # default and never drawn then, so existing configs keep their random streams.
+        self.pregrasp_prob = pregrasp_prob
+        self.pregrasp_height = tuple(pregrasp_height)
+        self.pregrasp_xy = pregrasp_xy
+        self.pregrasp_roll = np.deg2rad(pregrasp_roll_deg)
+        self.pregrasp_start = False
+        self._arm_bodies: set[int] | None = None
         self._in_box_steps = 0
         self._phi = 0.0
         super().__init__(episode_steps=episode_steps, image=image, **kwargs)
@@ -736,7 +752,69 @@ class So101PickPlaceEnv(_So101TaskEnv):
         w.set_target((0.45, 0.30, -0.2))  # hide the reach marker under the table
         self._in_box_steps = 0
         mujoco.mj_forward(w.model, w.data)
+        self.pregrasp_start = False
+        if (self.pregrasp_prob > 0 and self._reset_options.get("pregrasp", True)
+                and self.np_random.random() < self.pregrasp_prob):
+            self.pregrasp_start = self._start_near_grasp()
+        self.last_layout["pregrasp"] = self.pregrasp_start
         self._phi, _ = self._potential()
+
+    def _start_near_grasp(self) -> bool:
+        """Move the arm to a jittered pre-grasp pose over the cube (see __init__). Returns False, and
+        leaves the arm where it was, if IK fails or the pose would touch the cube."""
+        from check_milestone1 import jaw_roll  # check_milestone1 imports this module
+
+        w, rng = self.world, self.np_random
+        m, d = w.model, w.data
+        if self._arm_bodies is None:
+            def under_base(b: int) -> bool:
+                while b > 0:
+                    if b == w.base_body:
+                        return True
+                    b = int(m.body_parentid[b])
+                return False
+            self._arm_bodies = {b for b in range(m.nbody) if under_base(b)}
+        def ik(target, q_init):
+            # As make_scripted_dataset.Expert.ik: pointing straight down is not reachable at the far
+            # cube positions, so fall back to a tilted gripper there.
+            q, err = w.ik(target, q_init=q_init, point_down=True)
+            if err > 0.005:
+                q, err = w.ik(target, q_init=q_init, point_down=False)
+            return q, err
+
+        q0, cube = w.qpos, w.cube_pos()
+        q_grasp, err = ik(np.array([cube[0], cube[1], PREGRASP_GRASP_Z]), q0)
+        if err > 0.008:
+            return False
+        xy = cube[:2] + rng.uniform(-self.pregrasp_xy, self.pregrasp_xy, 2)
+        q, err = ik(np.array([xy[0], xy[1], PREGRASP_GRASP_Z + rng.uniform(*self.pregrasp_height)]), q_grasp)
+        if err > 0.008:
+            return False
+        yaw = 2 * np.arctan2(d.qpos[w.cube_qadr + 6], d.qpos[w.cube_qadr + 3])
+        q[4] = jaw_roll(w, q, cube_yaw=float(yaw)) + rng.uniform(-self.pregrasp_roll, self.pregrasp_roll)
+        q[GRIPPER] = w.deg_to_ctrl([0, 0, 0, 0, 0, rng.uniform(55.0, 85.0)])[GRIPPER]
+        q = np.clip(q, w.lo, w.hi)
+
+        def place(joints: np.ndarray) -> None:
+            d.qpos[w.qadr] = joints
+            d.qvel[w.dadr] = 0.0
+            d.ctrl[w.act] = joints
+            mujoco.mj_forward(m, d)
+
+        place(q)
+        for i in range(d.ncon):
+            c = d.contact[i]
+            bodies = {int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])}
+            if w.cube_body in bodies and bodies & self._arm_bodies:
+                place(q0)
+                return False
+        # The controller state starts from this pose, as env.reset does for its start joints.
+        self._target_ctrl = q + self.joint_bias
+        self._pending.clear()
+        self._held = q.copy()
+        if self.mapper is not None:
+            self.mapper.reset(q + self.joint_bias)
+        return True
 
     def set_layout_weights(self, weights) -> None:
         self.layout_weights = None if weights is None else np.asarray(weights, dtype=np.float64).ravel()
@@ -796,6 +874,7 @@ class So101PickPlaceEnv(_So101TaskEnv):
             "reach_distance": d_reach,
             "grasp_depth_cm": self.grasp_depth_cm() if lifted else float("nan"),
             "layout_cell": self.layout_cell,
+            "pregrasp": self.pregrasp_start,
         }
         return float(reward), success, info
 

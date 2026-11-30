@@ -38,6 +38,8 @@ def work(job: dict) -> dict:
                                             "image_latency_steps": i}}} if (a or j or i) else {}
     if job.get("randomize"):  # training-style randomization (its own delays) instead of a fixed setting
         extra = {"randomize": job["randomize"]}
+    if job.get("pregrasp_xy"):  # every episode starts with the open gripper off centre over the cube
+        extra.update(pregrasp_prob=1.0, pregrasp_xy=job["pregrasp_xy"], pregrasp_height=tuple(job["pregrasp_height"]))
     env = So101PickPlaceEnv(**policy.env_kwargs(**extra))
     w = env.world
     env.reset(seed=0)
@@ -75,6 +77,10 @@ def main() -> None:
                         help="resample these randomization factors every episode (e.g. appearance camera friction "
                              "actuator calibration) with --randomize-ranges; replaces --delay")
     parser.add_argument("--randomize-ranges", type=Path, default=HERE / "randomization_ranges_v3_real.json")
+    parser.add_argument("--pregrasp-xy", type=float, metavar="M",
+                        help="re-centring test: start every episode with the open gripper up to +-M metres "
+                             "off the cube centre per axis, --pregrasp-height above grasp height")
+    parser.add_argument("--pregrasp-height", type=float, nargs=2, default=(0.03, 0.08), metavar=("LO", "HI"))
     args = parser.parse_args()
     randomize = None
     if args.randomize:
@@ -82,7 +88,7 @@ def main() -> None:
     offs = np.linspace(-args.range, args.range, args.grid)
     jobs = [{"policy": str(p), "cell": [r, c], "offset": [float(offs[::-1][r]), float(offs[::-1][c])],
              "episodes": args.episodes, "delay": args.delay, "seed": 5000 + 100 * (r * args.grid + c),
-             "randomize": randomize}
+             "randomize": randomize, "pregrasp_xy": args.pregrasp_xy, "pregrasp_height": list(args.pregrasp_height)}
             for p in args.policies for r in range(args.grid) for c in range(args.grid)]
     start = time.time()
     with get_context("spawn").Pool(args.workers, maxtasksperchild=1) as pool:
@@ -97,6 +103,8 @@ def main() -> None:
             if r["policy"] == str(p):
                 grid[r["cell"][0], r["cell"][1]] = r["success"]
         cond = f"randomized {args.randomize} from {args.randomize_ranges.name}" if args.randomize else f"delay {args.delay}"
+        if args.pregrasp_xy:
+            cond += f", off-centre starts (+-{args.pregrasp_xy * 100:.1f} cm)"
         print(f"\n{p} (successes of {args.episodes} per cell, {cond}; rows +x..-x, cols +y..-y):")
         for row in grid:
             print("  " + " ".join(f"{v:2d}" for v in row))
