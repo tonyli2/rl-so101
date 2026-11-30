@@ -30,6 +30,12 @@ def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def sha256_file(path: str | Path) -> str:
+    """Hash a file without allocating space for the entire dataset artifact."""
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _json_bytes(value) -> bytes:
     def convert(item):
         if isinstance(item, Path):

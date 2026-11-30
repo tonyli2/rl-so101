@@ -1,5 +1,6 @@
 """Shared, policy-independent learning-data contract and native writer setup."""
 
+import time
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +74,21 @@ def create_dataset(root, repo_id, fps=30, height=480, width=640, resume=False):
         robot_type="so101_mujoco",
         use_videos=True,
     )
+
+
+def wait_for_encoder_space(dataset):
+    """Apply backpressure to a single ordered replay producer."""
+    encoder = dataset.writer._streaming_encoder
+    if encoder is None:
+        return
+    deadline = time.monotonic() + 60
+    for key, queue in encoder._frame_queues.items():
+        while queue.full():
+            if not encoder._threads[key].is_alive():
+                raise RuntimeError(f"Encoder stopped: {key}")
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Encoder stalled: {key}")
+            time.sleep(0.005)
 
 
 def check_encoder(dataset):

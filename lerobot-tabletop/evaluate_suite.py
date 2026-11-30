@@ -105,6 +105,16 @@ def main():
         "seed": 1000,
         "threads": 4,
     }
+    if suite.get("appearance_protocol"):
+        conditions["appearance_protocol"] = suite["appearance_protocol"]
+        conditions["appearance_code_sha256"] = hashlib.sha256(
+            Path(__file__)
+            .parent.joinpath("recording/visual_randomization.py")
+            .read_bytes()
+            + Path(__file__)
+            .parent.joinpath("learning/visual_test_suite.py")
+            .read_bytes()
+        ).hexdigest()
     conditions_path = run_output / "execution.json"
     if (
         conditions_path.exists()
@@ -150,7 +160,12 @@ def main():
                     records.extend(group)
                     continue
                 raise ValueError("Existing result uses different suite or batch size")
-            factories = [partial(ScenarioEnv, args.suite, i) for i in indices]
+            env_class = ScenarioEnv
+            if suite.get("appearance_protocol"):
+                from learning.visual_test_suite import VisualScenarioEnv
+
+                env_class = VisualScenarioEnv
+            factories = [partial(env_class, args.suite, i) for i in indices]
             vector = gym.vector.SyncVectorEnv(
                 [partial(FreezeAfterEpisodeEnd, fn()) for fn in factories],
                 autoreset_mode=gym.vector.AutoresetMode.SAME_STEP,
