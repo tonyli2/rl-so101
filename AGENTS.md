@@ -3,8 +3,9 @@
 When asked about sim-to-real readiness, transfer failures, or potential error
 sources, consult [docs/sim2real.md](docs/sim2real.md) first. Rigorous paired
 real/sim camera validation is a known open item and should be the first check.
-Measured lens parameters do not certify camera-to-robot alignment; in particular,
-the wrist camera position and tilt remain CAD estimates, not measured extrinsics.
+Measured lens parameters do not certify camera-to-robot alignment. The wrist
+camera pose is a 2026-11-29 refit of the CAD estimate from paired real/sim jaw
+outlines (see docs/sim2real.md), not board-based hand-eye calibration.
 
 # Next collection session
 

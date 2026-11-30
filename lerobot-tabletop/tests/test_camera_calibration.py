@@ -1,4 +1,4 @@
-"""Check native camera projection, measured frame conversion and CAD wrist roll."""
+"""Check native camera projection, measured frame conversion, CAD wrist roll and the wrist refit."""
 
 import json
 import unittest
@@ -97,7 +97,7 @@ class CameraCalibrationTests(unittest.TestCase):
             refit["replaced"]["xyaxes"], source["mujoco"]["xyaxes"], atol=1e-10
         )
 
-    def test_wrist_grasp_frame_is_below_image_centre_and_pose_stays_cad(self):
+    def test_wrist_grasp_frame_is_below_image_centre_and_intrinsics_keep_pose(self):
         cid = self.model.camera("wrist_cam").id
         R = self.data.cam_xmat[cid].reshape(3, 3)
         point = R.T @ (
@@ -122,6 +122,33 @@ class CameraCalibrationTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(plain["camera_pos"], calibrated["camera_pos"])
         np.testing.assert_array_equal(plain["camera_quat"], calibrated["camera_quat"])
+
+    def test_wrist_pose_is_cad_plus_preserved_refit(self):
+        refit = json.loads((ROOT / "mounts/calibration/wrist_extrinsics_refit.json").read_text())
+        config = dict(self.config["wrist"])
+        self.assertEqual(config["camera_offset_m"], refit["camera_offset_m"])
+        self.assertEqual(config["camera_rotvec_deg"], refit["camera_rotvec_deg"])
+        asset = ROOT / "mounts/assets/SO-ARM101_camera_wrist_mount.stl"
+        arm = lambda: ET.parse(ROOT / "robotstudio_so101/so101.xml").getroot()  # noqa: E731
+        built = configure_wrist(arm(), asset, config)
+        cad = {k: v for k, v in config.items() if k not in ("camera_offset_m", "camera_rotvec_deg")}
+        plain = configure_wrist(arm(), asset, cad)
+        np.testing.assert_allclose(built["cad_camera_pos"], plain["camera_pos"], atol=1e-12)
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, np.asarray(plain["camera_quat"]))
+        np.testing.assert_allclose(
+            built["camera_pos"],
+            np.asarray(plain["camera_pos"]) + R.reshape(3, 3) @ np.asarray(refit["camera_offset_m"]),
+            atol=1e-12,
+        )
+        delta = np.zeros(4)
+        rotvec = np.deg2rad(refit["camera_rotvec_deg"])
+        mujoco.mju_axisAngle2Quat(delta, rotvec / np.linalg.norm(rotvec), np.linalg.norm(rotvec))
+        expected = np.zeros(4)
+        mujoco.mju_mulQuat(expected, np.asarray(plain["camera_quat"]), delta)
+        np.testing.assert_allclose(built["camera_quat"], expected, atol=1e-12)
+        cid = self.model.camera("wrist_cam").id
+        np.testing.assert_allclose(self.model.cam_pos[cid], built["camera_pos"], atol=1e-8)
 
     def test_each_active_K_and_D_matches_its_preserved_source(self):
         for key, name in [

@@ -36,9 +36,16 @@ failure solely to the policy, demonstration count, or training duration.
   Converting to the current simulation adds [0, 0.23206424184417723, 0] metres.
   The optical camera's active position in config is then relative to the stand.
   Do not paste the measured world coordinates directly into that local field.
-- Wrist lens: measured. **Wrist camera position and mounting tilt remain nominal
-  CAD estimates**, including the lens offset from the PCB. These extrinsics have
-  not been measured with hand-eye calibration.
+- Wrist lens: measured. **Wrist optical pose: 2026-11-29 refit of the CAD estimate**
+  (`mounts/calibration/wrist_extrinsics_refit.json`, config `camera_offset_m` /
+  `camera_rotvec_deg`). Paired real/sim wrist frames at 10 grasp-height follower
+  poses (`so101_rl/wrist_pair_capture.py`) were fitted to the real fixed/moving
+  jaw outlines (`so101_rl/wrist_pair_fit.py`): 16.6 px -> 2.1 px mean outline
+  error at 320x240. The optical centre sits ~15.8 mm further along the viewing
+  direction than CAD (sideways < 2.5 mm, rotation < 0.6 deg). With it, hand-placed
+  cubes fit as resting on the table within ~3 mm. This is not board-based
+  hand-eye calibration, uses one session and one gripper opening, and has no
+  held-out views yet. The visual PCB/lens geoms stay at CAD.
 - Expected wrist image orientation: gripper tongs at the bottom of the raw,
   unrotated real feed. Existing CAD roll=0 projects the grasp frame into the
   lower half of the simulated image. This is a coarse orientation reference,

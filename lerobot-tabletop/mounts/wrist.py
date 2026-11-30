@@ -1,4 +1,4 @@
-"""Stock hex-nut wrist bracket adapter; nominal CAD fit, not camera calibration."""
+"""Stock hex-nut wrist bracket adapter: nominal CAD fit, plus an optional measured optical-pose correction."""
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -26,7 +26,8 @@ def configure_wrist(arm_root: ET.Element, asset_path: Path, config=None) -> dict
     Config mesh_pos/mesh_quat are a rigid transform from source print coordinates
     (after mm->m scaling) to the gripper body. camera_roll_degrees rotates the
     optical image about its axis. camera_plate_side selects which physical face
-    carries the PCB/lens; -1 uses the opposite face. Transforms remain nominal.
+    carries the PCB/lens; -1 uses the opposite face. Transforms remain nominal, except that
+    camera_offset_m / camera_rotvec_deg (see below) move the optical camera to a measured pose.
     """
     config = config or {}
     asset = arm_root.find("asset")
@@ -87,6 +88,22 @@ def configure_wrist(arm_root: ET.Element, asset_path: Path, config=None) -> dict
     camera_quat = _quat(camera_matrix)
     lens_center = board_center + optical_direction * 0.005
     camera_pos = board_center + optical_direction * 0.010
+    cad_camera_pos, cad_camera_quat = camera_pos.copy(), camera_quat.copy()
+    # Optional measured correction of the optical pose (the visual PCB/lens geoms stay at CAD):
+    # camera_offset_m is a translation in the CAD camera frame (x right, y up, looking along -z),
+    # camera_rotvec_deg a rotation vector about the CAD camera axes, applied after it.
+    if "camera_offset_m" in config or "camera_rotvec_deg" in config:
+        camera_pos = camera_pos + camera_matrix @ np.asarray(
+            config.get("camera_offset_m", [0, 0, 0]), dtype=float
+        )
+        rotvec = np.deg2rad(np.asarray(config.get("camera_rotvec_deg", [0, 0, 0]), dtype=float))
+        delta = np.zeros(4)
+        angle = float(np.linalg.norm(rotvec))
+        mujoco.mju_axisAngle2Quat(
+            delta, rotvec / angle if angle > 0 else np.array([1.0, 0, 0]), angle
+        )
+        camera_quat = np.zeros(4)
+        mujoco.mju_mulQuat(camera_quat, cad_camera_quat, delta)
 
     # Reuse the servo housing material, including its colour and highlights.
     material = "sts3215_03a_v1_material"
@@ -119,7 +136,7 @@ def configure_wrist(arm_root: ET.Element, asset_path: Path, config=None) -> dict
         type="box",
         size="0.016 0.016 0.0005",
         pos=_text(board_center),
-        quat=_text(camera_quat),
+        quat=_text(cad_camera_quat),
         material=material,
         group="2",
         contype="0",
@@ -133,7 +150,7 @@ def configure_wrist(arm_root: ET.Element, asset_path: Path, config=None) -> dict
         type="cylinder",
         size="0.007 0.0045",
         pos=_text(lens_center),
-        quat=_text(camera_quat),
+        quat=_text(cad_camera_quat),
         material=material,
         group="2",
         contype="0",
@@ -147,7 +164,7 @@ def configure_wrist(arm_root: ET.Element, asset_path: Path, config=None) -> dict
         type="box",
         size="0.016 0.016 0.006",
         pos=_text(lens_center),
-        quat=_text(camera_quat),
+        quat=_text(cad_camera_quat),
         group="3",
         mass="0",
     )
@@ -173,6 +190,8 @@ def configure_wrist(arm_root: ET.Element, asset_path: Path, config=None) -> dict
         "mesh_quat": quaternion.tolist(),
         "camera_pos": camera_pos.tolist(),
         "camera_quat": camera_quat.tolist(),
+        "cad_camera_pos": cad_camera_pos.tolist(),
+        "cad_camera_quat": cad_camera_quat.tolist(),
         "camera_roll_degrees": float(config.get("camera_roll_degrees", 0)),
         "camera_plate_side": plate_side,
         "optical_direction": optical_direction.tolist(),

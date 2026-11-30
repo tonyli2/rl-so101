@@ -2,7 +2,7 @@
   "_notes": [
     "Geometry assembly from stock mesh mating features; nominal camera and base poses require visual confirmation.",
     "World +X is forward into workspace, +Z up. Front observer at +X looking -X: left is -Y.",
-    "Measured 640x480 camera intrinsics applied from camera-calibration. The overhead optical pose is the 2026-11-26 sim2real refit (mounts/calibration/overhead_extrinsics_refit.json): lens position from a side photo, rotation fitted to real arm silhouettes; the replaced ChArUco pose stays in overhead_extrinsics.json. Wrist pose remains CAD-derived and requires sim2real validation.",
+    "Measured 640x480 camera intrinsics applied from camera-calibration. The overhead optical pose is the 2026-11-26 sim2real refit (mounts/calibration/overhead_extrinsics_refit.json): lens position from a side photo, rotation fitted to real arm silhouettes; the replaced ChArUco pose stays in overhead_extrinsics.json. The wrist optical pose is the 2026-11-29 sim2real refit (mounts/calibration/wrist_extrinsics_refit.json): the CAD camera moved by camera_offset_m / camera_rotvec_deg, fitted to the real fixed and moving jaw outlines in 10 paired wrist frames.",
     "Follower origin offset accounts for base visual footprint centre x=.021135 and bottom z=-.0024.",
     "Adapter registration retained by translating the follower from the front-view left adapter to the front-view right adapter; orientation unchanged."
   ],
@@ -232,6 +232,8 @@
     "mount_mass": 0.012,
     "camera_mass": 0.005,
     "camera_plate_side": -1.0,
+    "camera_offset_m": [-0.00063164, 0.00232070, -0.01576963],
+    "camera_rotvec_deg": [-0.590140, -0.275376, 0.134014],
     "intrinsics_640x480": {
       "name": "wrist",
       "width": 640,
@@ -287,6 +289,6 @@
         "note": "MuJoCo has no lens distortion: undistort real images with camera_matrix+distortion (scaled to the stream size) before comparing with sim renders"
       }
     },
-    "_note": "Measured intrinsics; CAD-derived lens position/tilt remain unverified. Expected raw-image orientation: gripper tongs at bottom. Roll 0 already projects gripperframe into lower half; verify against real frames before sim2real."
+    "_note": "Measured intrinsics. Optical pose = CAD pose corrected by camera_offset_m (CAD camera frame: x right, y up, looking along -z) and camera_rotvec_deg, fitted 2026-11-29 to real jaw outlines (mounts/calibration/wrist_extrinsics_refit.json); the visual mount/PCB geoms stay at CAD. Expected raw-image orientation: gripper tongs at bottom."
   }
 }

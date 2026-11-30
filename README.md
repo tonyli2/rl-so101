@@ -6,8 +6,9 @@ red cube, a grey PLA bin, and overhead/wrist cameras. Train ACT locally and eval
 saved policies in the same mounted scene.
 
 **Before sim-to-real:** [verify real/sim camera agreement first](docs/sim2real.md).
-Wrist mounting position/tilt remain CAD estimates; applying measured intrinsics
-is not physical validation. This is a known open transfer-error source.
+The wrist optical pose is a 2026-11-29 refit of the CAD estimate from paired
+real/sim jaw outlines, not board-based hand-eye calibration; held-out wrist
+validation is still open.
 
 ## Run
 

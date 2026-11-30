@@ -1,8 +1,9 @@
 # Project context
 
 **First sim-to-real check:** [rigorously validate both camera pipelines and
-physical alignment](sim2real.md). Wrist extrinsics remain CAD estimates; paired
-real/sim validation is still open.
+physical alignment](sim2real.md). The wrist optical pose is a 2026-11-29 refit of
+the CAD estimate from paired real/sim jaw outlines; board-based, held-out wrist
+validation is still open.
 
 The goal is SO-101 pick-and-place learning in MuJoCo, followed by sim-to-real
 transfer. A calibrated physical SO-101 leader controls the simulated follower

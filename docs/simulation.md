@@ -128,8 +128,10 @@ from `intrinsics_640x480.camera_matrix`; those values take precedence over the
 readable `fovy` metadata in config. The projection is applied through native MuJoCo `focalpixel`/`principalpixel`, with vertical FOV equivalents
 47.1455 degrees overhead and 47.4988 degrees wrist. The overhead optical pose is
 converted from the calibration's arm-reference world into this scene and stored
-stand-relative in config. Wrist optical position/tilt remain CAD estimates;
-roll=0 retains the expected lower-image gripper position.
+stand-relative in config. The wrist optical pose is the CAD pose corrected
+by the 2026-11-29 refit (`camera_offset_m` / `camera_rotvec_deg`, in the CAD camera
+frame; see `mounts/calibration/wrist_extrinsics_refit.json`); roll=0 retains the
+expected lower-image gripper position.
 
 Use each camera's own distortion parameters to undistort real frames while
 preserving its output K. No per-frame image warping is added to sim. Visible
