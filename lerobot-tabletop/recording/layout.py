@@ -106,11 +106,24 @@ class LayoutSampler:
                 return "Robot touches cube/bin at recording start; move clear or reset"
         return None
 
-    def sample(self):
+    def sample(self, *, near=None):
         model, data = self.world.model, self.world.data
         for attempt in range(300):
-            cube_shift = self.rng.uniform(-0.04, 0.04, 2)
-            away, side = self.rng.uniform(0, 0.04), self.rng.uniform(-0.04, 0.04)
+            if near is None:
+                cube_shift = self.rng.uniform(-0.04, 0.04, 2)
+                away = self.rng.uniform(0, 0.04)
+                side = self.rng.uniform(-0.04, 0.04)
+            else:
+                cube_center, bin_center = near
+                cube_shift = cube_center[:2] - self.cube0[:2]
+                cube_shift += self.rng.uniform(-0.008, 0.008, 2)
+                bin_offset = bin_center[:2] - self.bin0[:2]
+                away, side = np.array([bin_offset @ self.away, bin_offset @ self.side])
+                away, side = (away, side) + self.rng.uniform(-0.008, 0.008, 2)
+                if np.any(np.abs(cube_shift) > 0.04) or not (
+                    0 <= away <= 0.04 and abs(side) <= 0.04
+                ):
+                    continue
             bin_shift = away * self.away + side * self.side
             cube, box = self.cube0.copy(), self.bin0.copy()
             cube[:2] += cube_shift
@@ -150,6 +163,12 @@ class LayoutSampler:
                 "rng_state": self.rng.bit_generator.state,
                 "endpoint_witnesses": witnesses,
             }
+            if near is not None:
+                self.current["sampling_center"] = {
+                    "cube_position": cube_center.tolist(),
+                    "bin_position": bin_center.tolist(),
+                    "xy_jitter_half_range_m": 0.008,
+                }
             return self.current
         raise RuntimeError(
             "No visible, separated, endpoint-verified layout after 300 attempts"
