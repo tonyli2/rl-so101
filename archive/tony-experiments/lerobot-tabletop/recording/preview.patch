@@ -1,0 +1,77 @@
+diff --git a/lerobot-tabletop/recording/preview.py b/lerobot-tabletop/recording/preview.py
+index 3458336..4c3d7ae 100644
+--- a/lerobot-tabletop/recording/preview.py
++++ b/lerobot-tabletop/recording/preview.py
+@@ -25,43 +25,50 @@ class MultiViewRenderer:
+         self.model = model
+         self.height, self.width = height, width
+         self.renderer = mujoco.Renderer(model, height=height, width=width)
++        # Frame the current adapter and task, rather than the old left-arm scene.
++        reference = mujoco.MjData(model)
++        mujoco.mj_forward(model, reference)
++        root = int(model.jnt_bodyid[model.joint("shoulder_pan").id])
++        while int(model.body_parentid[root]) != 0:
++            root = int(model.body_parentid[root])
++        anchors = reference.xpos[
++            [root, model.body("red_cube").id, model.body("box").id]
++        ]
++        center = (anchors[:, :2].min(axis=0) + anchors[:, :2].max(axis=0)) / 2
+         self.cameras = {}
+         for name, azimuth, elevation in (
+-            ("Front", 180, -12),
+-            ("Side", 90, -12),
+-            ("Diagonal", 225, -35),
++            ("Front", 180, -15),
++            ("Overhead / top", 180, -89.5),
++            ("Side", 90, -10),
++            ("Diagonal", 135, -40),
+         ):
+             camera = mujoco.MjvCamera()
+             mujoco.mjv_defaultCamera(camera)
+-            camera.lookat[:] = [0.12, 0.04, 0.05 if name == "Front" else 0.02]
+-            camera.distance = 0.352
++            camera.lookat[:] = [*center, 0.10]
++            camera.distance = 0.65
++            if name == "Front":
++                # Align this inspection camera with the arm-to-cube working lane.
++                camera.lookat[1] = (anchors[0, 1] + anchors[1, 1]) / 2
++                camera.lookat[2] = 0.08
++                camera.distance = 0.55
++            elif name == "Side":
++                camera.lookat[0] += 0.03
++                camera.lookat[2] = 0.045
++                camera.distance = 0.48
++            elif name == "Overhead / top":
++                camera.lookat[0] += 0.04
++                camera.lookat[2] = 0.02
++                camera.distance = 0.75
+             camera.azimuth, camera.elevation = azimuth, elevation
+             self.cameras[name] = camera
+
+     def render(self, world):
+-        from PIL import Image
+-
+         images = {}
+         for name, camera in self.cameras.items():
+             update_paper_scene(
+                 self.renderer, self.model, world.data, camera, inspection=True
+             )
+             images[name] = self.renderer.render().copy()
+-        # Move only the display scene's stereo cameras, never model camera poses.
+-        update_paper_scene(
+-            self.renderer, self.model, world.data, "overhead", inspection=True
+-        )
+-        for camera in self.renderer.scene.camera:
+-            camera.pos[2] -= 0.10
+-        overhead = Image.fromarray(self.renderer.render().copy())
+-        # Display-only central crop (~1.95x zoom); never edit dataset pixels.
+-        width, height = overhead.size
+-        margin_x, margin_y = round(width * 0.244), round(height * 0.244)
+-        images["Overhead / top"] = np.asarray(
+-            overhead.crop(
+-                (margin_x, margin_y, width - margin_x, height - margin_y)
+-            ).resize((self.width, self.height), Image.Resampling.BILINEAR)
+-        )
+         return {name: images[name] for name in VIEW_NAMES}
+
+     def close(self):
