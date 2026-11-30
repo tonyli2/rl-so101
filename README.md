@@ -29,9 +29,18 @@ wrist images are recorded. Do not run two programs against the same leader port.
 
 ## Guides
 
+- [Visual augmentation, grouped splits and held-out visual tests](docs/visual-augmentation.md)
+- [200-episode dataset handoff for ACT and Gaussian BC](docs/visual-dataset-handoff.md)
 - [Local ACT training, evaluation and Trackio](docs/training.md)
 - [Collision-aware collection and robustness evaluation](docs/robustness-evaluation.md)
 - [Share and archive datasets](docs/dataset-sharing.md)
+
+From `lerobot-tabletop/`, the student pipeline uses
+`python -m learning.student_scene` to freeze training resets,
+`python prepare_student_bc.py pack` to pack RGB and recovery samples, and
+`python prepare_student_bc.py select-relative` to select training rows and
+scale relative actions. Each command accepts `--help`. Training and rollout
+evaluation have their own commands.
 - [Dataset quarantine and original episode mappings](docs/dataset-quarantine.md)
 - [Collection, dataset format, validation and replay](docs/collection.md)
 - [Mounted scene, configuration, camera assumptions and asset sources](docs/simulation.md)
