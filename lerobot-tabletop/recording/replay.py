@@ -325,7 +325,12 @@ def rerender(
     """Restore archived states into a NEW local LeRobot dataset; never overwrite source."""
     from lerobot.datasets import VideoEncodingManager
 
-    from .schema import check_encoder, create_dataset, learning_frame
+    from .schema import (
+        check_encoder,
+        create_dataset,
+        learning_frame,
+        wait_for_encoder_space,
+    )
 
     if output.exists():
         raise ValueError(f"Output already exists; choose a new dataset root: {output}")
@@ -381,6 +386,7 @@ def rerender(
                     for index in range(manifest["transition_count"]):
                         restore_state(model, data, arrays["states"][index])
                         observation = _observation(model, data, renderer, metadata)
+                        wait_for_encoder_space(dataset)
                         dataset.add_frame(
                             learning_frame(
                                 observation,
