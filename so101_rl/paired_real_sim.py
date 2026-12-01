@@ -8,8 +8,15 @@ eval: for a policy bundle, render the sim inputs for every case and compare the 
 action on real images, sim images and the two hybrids. A policy that sees the real scene as the
 sim one gives the same (negative = turn toward the robot's left) pan on both.
 
+descent: the same comparison over the whole descent, not just the case frame: every frame from
+--from-height above the table down to the case frame, with the full action expressed as gripper
+motion (radial = away from the base, lateral = toward the robot's left, z) plus the gripper
+command. The cube is assumed still at its fitted pose, which holds until the jaws touch it; the
+real/sim wrist cube IoU is reported per height band so misaligned views are visible.
+
     python paired_real_sim.py build outputs/real_runs/pan_0p9/2026* ... --out outputs/paired/cases.npz
     python paired_real_sim.py eval outputs/paired/cases.npz outputs/deploy/ft_real_v5_recentre_s1_400k
+    python paired_real_sim.py descent outputs/paired/cases.npz <runs dir> outputs/deploy/A outputs/deploy/B
 """
 
 from __future__ import annotations
@@ -67,6 +74,22 @@ class Sim:
     def pan(self, obs) -> float:
         a, _ = self.policy.model.predict(obs, deterministic=True)
         return float(a[0])
+
+    def tip(self, deg):
+        """gripperframe position and the shoulder (pan axis) xy at these joints."""
+        self.w.reset(self.w.deg_to_ctrl(np.asarray(deg, float)))
+        d = self.w.data
+        return d.site_xpos[self.site].copy(), d.xpos[self.w.model.body("shoulder").id][:2].copy()
+
+    def motion(self, deg, action, scale_deg) -> np.ndarray:
+        """Gripper motion (mm) for a relative action from these joints: radial, lateral (+ = left), z."""
+        p0, base = self.tip(deg)
+        q = np.asarray(deg, float).copy()
+        q[:5] += np.asarray(action[:5]) * scale_deg[:5]
+        p1, _ = self.tip(q)
+        r = (p0[:2] - base) / np.linalg.norm(p0[:2] - base)
+        dp = (p1 - p0) * 1000
+        return np.array([dp[:2] @ r, dp[:2] @ np.array([-r[1], r[0]]), dp[2]])
 
 
 def build(args) -> None:
@@ -131,6 +154,68 @@ def evaluate(args) -> None:
                                          "mean": m.tolist()}, indent=1))
 
 
+def descent(args) -> None:
+    sim = Sim(args.bundles[0])
+    pols = {Path(b).name: (sim.policy if k == 0 else deploy.load_policy(b, device="cpu")) for k, b in enumerate(args.bundles)}
+    c = np.load(args.cases)
+    dirs = {p.name.split("__")[-1]: p for p in args.runs_dir.iterdir() if (p / "log.npz").is_file()}
+    table_z = sim.z0 - 0.015  # the cube is a 3 cm cube resting on the table
+    bands = np.array(args.bands) / 1000
+    rows = []
+    for i, run in enumerate(c["run"]):
+        name = str(run).replace("\\", "/").rstrip("/").split("/")[-1].split("__")[-1]
+        if name not in dirs:
+            print(f"case {i}: run {name} not found, skipped")
+            continue
+        log = np.load(dirs[name] / "log.npz")
+        last = int(c["step"][i])
+        heights = np.array([sim.tip(q)[0][2] - table_z for q in log["deg"][: last + 1]])
+        above = np.nonzero(heights > args.from_height)[0]
+        first = int(above[-1]) + 1 if len(above) else 0  # start of the final descent below --from-height
+        for j in range(first, last + 1):
+            deg = log["deg"][j]
+            sim.set_state(deg, c["cube_xy_yaw"][i])
+            S = sim.obs()
+            R = {"state": S["state"], "front": log["front"][j], "wrist": log["wrist"][j]}
+            rm, sm = red(R["wrist"]), red(S["wrist"])
+            iou = float((rm & sm).sum() / max((rm | sm).sum(), 1)) if (rm.sum() > 30 or sm.sum() > 30) else np.nan
+            row = {"case": i, "frame": j, "height_mm": heights[j] * 1000, "iou": iou}
+            for n, pol in pols.items():
+                scale = np.rad2deg(np.asarray(pol.obs["relative_scale"], float))
+                for src, obs in (("real", R), ("sim", S)):
+                    a, _ = pol.model.predict(obs, deterministic=True)
+                    row[f"{n}|{src}"] = np.r_[sim.motion(deg, a, scale), a[5]].tolist()
+            rows.append(row)
+        print(f"case {i:2d} {name}: frames {first}..{last} ({heights[first] * 1000:.0f} -> {heights[last] * 1000:.0f} mm)",
+              flush=True)
+
+    h = np.array([r["height_mm"] for r in rows]) / 1000
+    iou = np.array([r["iou"] for r in rows])
+    which = np.digitize(h, bands)
+    labels = [f"<{bands[0] * 1000:.0f}"] + [f"{lo * 1000:.0f}-{hi * 1000:.0f}" for lo, hi in zip(bands[:-1], bands[1:])] + [f">{bands[-1] * 1000:.0f}"]
+    print("\nper-step gripper motion (mm; radial + = away from the base, lateral + = toward the robot's left) and "
+          "gripper command (+ = open), real images vs sim images at the same joints and cube pose")
+    summary = {}
+    for n in pols:
+        real = np.array([r[f"{n}|real"] for r in rows])
+        simv = np.array([r[f"{n}|sim"] for r in rows])
+        print(f"\n{n}\n{'height (mm)':>12s} {'n':>4s} {'IoU':>5s} | {'radial r/s':>13s} {'lateral r/s':>13s} "
+              f"{'z r/s':>13s} {'grip r/s':>13s} | {'mean |real-sim|: rad lat z grip':>32s}")
+        summary[n] = {}
+        for b, lab in enumerate(labels):
+            k = which == b
+            if not k.any():
+                continue
+            mr, ms, md = real[k].mean(0), simv[k].mean(0), np.abs(real[k] - simv[k]).mean(0)
+            print(f"{lab:>12s} {k.sum():4d} {np.nanmedian(iou[k]) if np.isfinite(iou[k]).any() else np.nan:5.2f} | "
+                  + " ".join(f"{a:+6.2f}/{s:+6.2f}" for a, s in zip(mr, ms))
+                  + f" | {md[0]:7.2f} {md[1]:6.2f} {md[2]:6.2f} {md[3]:6.2f}")
+            summary[n][lab] = {"n": int(k.sum()), "real": mr.tolist(), "sim": ms.tolist(), "abs_diff": md.tolist()}
+    if args.json:
+        args.json.write_text(json.dumps({"bundles": [str(b) for b in args.bundles], "cases": str(args.cases),
+                                         "bands_mm": args.bands, "summary": summary, "frames": rows}, indent=1))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -143,8 +228,15 @@ def main() -> None:
     e.add_argument("cases", type=Path)
     e.add_argument("bundle", type=Path)
     e.add_argument("--json", type=Path)
+    s = sub.add_parser("descent")
+    s.add_argument("cases", type=Path)
+    s.add_argument("runs_dir", type=Path, help="folder with one sub-folder (log.npz) per run")
+    s.add_argument("bundles", nargs="+", type=Path)
+    s.add_argument("--from-height", type=float, default=0.10, help="metres above the table where the descent starts")
+    s.add_argument("--bands", type=float, nargs="+", default=[20, 40, 60, 80], help="height band edges, mm")
+    s.add_argument("--json", type=Path)
     args = parser.parse_args()
-    build(args) if args.cmd == "build" else evaluate(args)
+    {"build": build, "eval": evaluate, "descent": descent}[args.cmd](args)
 
 
 if __name__ == "__main__":

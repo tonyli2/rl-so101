@@ -1,6 +1,6 @@
 # Vision-based pick-and-place on the SO-101: BC → PPO with domain randomization
 
-EECE 576 project log. It covers November 5–28, 2026, from the first simulator to a fine-tuned policy that is ready for real-arm testing.
+EECE 576 project log. It covers November 5–29, 2026: from the first simulator, through the first real-arm tests, to a policy whose image encoder was fine-tuned on paired real/sim frames.
 
 **Team:**
 - **Tony Li:** tabletop scene, demonstration pipeline, evaluation suites, ACT.
@@ -11,7 +11,7 @@ The code is in [so101_rl/](so101_rl/). The scene is in [lerobot-tabletop/](lerob
 
 ![The current policy picking the cube and placing it in the bin in simulation](docs/report_media/policy_rollout_v3_800k.png)
 
-*The current candidate policy (v3 fine-tune, 800k checkpoint) in simulation, run with the measured real-arm delay. Top row: the overhead camera. Bottom row: the wrist camera. The cube is placed in about 5 s.*
+*The v3 fine-tune (800k checkpoint) in simulation, run with the measured real-arm delay. Top row: the overhead camera. Bottom row: the wrist camera. The cube is placed in about 5 s.*
 
 ---
 
@@ -36,13 +36,15 @@ The plan stayed the same throughout. Almost everything around it had to be rebui
 | v2 recipe | Keypoint image head, more training on hard cube positions, realistic delay, Tony's appearance randomization | Validation 51–52/60 |
 | Overhead camera refit | Sim camera moved to its measured physical pose; fine-tuned | Validation back up from 40/60 to 52/60 in the corrected scene |
 | v3 real-robustness | Calibration error, fitted servo response, deadband, real-like camera brightness and contrast | 49% under the real-like settings, up from 23% (3×3 cube grid) |
+| v4/v5 near-grasp starts | Some episodes start with the open gripper just above the cube, often off centre | No measurable gain in sim (56–61/72 plain grid vs 58/72) |
+| v7 image consistency | Image heads trained so real frames give the same action as the matching sim frames | Real-image pan correction restored (−0.22, sim −0.19; v5 gave +0.08); plain grid 58/72 |
 
-The 800k checkpoint of the v3 fine-tune is the current candidate for the next real-arm test.
+**Real-arm status (Nov 29):** v3 800k and then v5 400k were tested on the arm. Both reached the cube but often landed a jaw on top of it instead of around it, and the miss grew as the cube moved toward the robot's left. A paired real/sim test traced this to how the policy reads the real images, not to geometry (section 4.14). v7 targets that and is released for the next real-arm test.
 
 **Open items:**
 - **No unbiased held-out result yet** for the latest recipe.
-- **Camera agreement unproven:** sim and real views have not been rigorously checked against each other at matching poses.
-- **Wrist camera pose** is still an estimate from the CAD model.
+- **v7 is untested on the arm.** Its real frames all come from one session under one lighting.
+- **Camera agreement is only partly checked:** the overhead and wrist poses were refit from paired real/sim frames, but only the overhead fit has held-out views, and the wrist fit holds near grasp height only.
 
 ---
 
@@ -94,6 +96,7 @@ The 800k checkpoint of the v3 fine-tune is the current candidate for the next re
 | 26 | v1 results and final test. v2 recipe pilot (keypoints): 51–52/60. **Overhead camera refit** (sim lens was ~7 cm off). Refit fine-tune and release |
 | 27 | Joint offsets shared on `main`. v3 settings fitted to real-arm measurements. 1M-step v3 fine-tune |
 | 28 | v3 grid evaluation: 800k checkpoint selected for the next real-arm test |
+| 29 | **Real-arm tests of v3 800k and v5 400k: a jaw lands on the cube, worse on the left.** Grasp diagnosis, near-grasp starts (v4, v5), wrist camera refit. Pan offset ruled out. Paired real/sim test and ablation find the image cue. v6 (colour randomization) and v7 (image consistency fine-tune); v7 released |
 
 ---
 
@@ -332,6 +335,124 @@ All of these settings together cut the starting model to 22% in sim, about its r
 - **Choice:** the v3 settings are the closer stand-in for the real arm, so **800k is the candidate** for the next real-arm test, with 600k as the fallback.
 - **Still unsolved:** the near-left corner. Every checkpoint scored 0/16 there except 800k (2/16).
 
+### 4.11 Real-arm test of v3 and the grasp diagnosis (Nov 29)
+
+**On the arm,** v3 800k reached the cube but often stopped 1–2 cm high. Watching the runs showed why: on the way down, one jaw landed on top of the cube instead of beside it, and the arm could not go lower. The policy did not shift sideways to fit the jaws around the cube.
+
+**In sim,** [diagnose_grasps.py](so101_rl/diagnose_grasps.py) labels each episode by how it ended:
+- success
+- dropped beside the bin
+- pushed the cube
+- closed off centre, or closed too high
+- slipped during the carry
+
+It ran 12 episodes in each of the five weakest grid cells, under the v3 settings. For comparison, it also ran the scripted IK expert, which has no cameras and drives straight to the true cube pose.
+
+![Outcome of each episode in the weak grid cells, for the IK expert and the v3 policies](docs/report_media/grasp_diagnosis.png)
+
+- **Lateral grasp error is the policy's main grasp failure.** v3 800k first closed a median 1.3 cm off centre (90th percentile 2.9 cm), against 0.0 cm for the expert. This is the sim counterpart of the jaw landing on the cube.
+- **Drops beside the bin.** The expert's drops are caused by the fitted servo response: delay alone left it at 36/36, while the fitted stiffness and damping alone caused every drop. With them, the arm lags its commands, so the expert releases before the cube is over the bin.
+- **The lag is realistic, not double counted.** The sim arm reaches 90% of a step in 4–5 steps, plus 1–3 steps of delay: 5–8 in total. The real arm takes 6–10. Grip force was saturated either way, and gravity sag was under 0.1°.
+
+### 4.12 Near-grasp starts (v4, v5) and the wrist camera refit
+
+**Near-grasp starts.** If the policy rarely gets close to the cube off centre, it gets little practice fixing it. A new reset option ([envs.py](so101_rl/envs.py), `pregrasp_prob`) starts some episodes with the open gripper 2–8 cm above the cube:
+- The pose comes from inverse kinematics. When the gripper can't point straight down at the far positions, the solver falls back to a tilted gripper, which places about 90% of the starts.
+- The gripper can start off centre (`--pregrasp-xy`), so that descending straight would land a jaw on the cube, as on the real arm.
+- Their share decays to zero over training, and these episodes are left out of the hard-layout statistics.
+
+![A near-grasp start: overhead and wrist views](docs/report_media/near_grasp_start.png)
+
+*A near-grasp start, overhead (left) and wrist (right): the open gripper is just above the cube.*
+
+| Run | Start | Settings | Result |
+|---|---|---|---|
+| v4 | v3 800k | 30% near-grasp starts, ±1 cm off centre, 600k steps | Plain grid 2:0:1: 56–61/72 for the 300k–600k checkpoints, against 58/72 for v3 800k |
+| v5 | v4 400k | 40% near-grasp starts, ±2 cm off centre, 3–8 cm high, 600k steps | From ±2 cm off-centre starts: 12–15/36, against 14/36 for v3 800k. Plain grid: 57/72 at 400k |
+
+Neither run improved recovery in sim. A straight descent from a ±2 cm offset lands a jaw on the cube about a third of the time (6/20), and every checkpoint, v3 800k included, succeeded from only 33–42% of the off-centre starts. v5 400k had the best training check (95%) and was released for the arm test as `ppo-v5-recentre-400k`.
+
+**Wrist camera refit (bd9c617).** Paired real/sim wrist frames at 10 grasp-height poses were fitted to the real outlines of the two jaws:
+- **Outline error:** from 16.6 px to 2.1 px mean, at 320×240.
+- **The change:** the optical centre moved 15.8 mm further along the viewing direction than the CAD estimate. Sideways it moved less than 2.5 mm, and the rotation changed by less than 0.6°.
+- **Limits:** it is not board-based hand-eye calibration. It used one session and one gripper opening. Away from grasp height, the real and sim wrist views still differ by 10–25 px.
+
+The v4 and v5 checks above were rerun in the refit scene.
+
+### 4.13 The left-side miss: geometry ruled out
+
+**On the arm,** v5 400k did well on cubes on the robot's right. Toward the left, its centring got steadily worse. The miss was always the same: the gripper stopped to the right of the cube and needed to go further left. That points to the shoulder pan.
+
+**Geometry check.** [real_grasp_alignment.py](so101_rl/real_grasp_alignment.py) compared the real cube with the sim gripper over 43 teleoperated grasps from Youssef's recordings:
+- **Real cube position:** the red blob in the overhead frame, back-projected onto the table and corrected for the visible side face.
+- **Sim gripper position:** forward kinematics of the logged joints, with the joint offsets applied.
+
+The fit suggested a pan offset error of −2.1 ± 0.45°. Testing the corrected offset on the arm (pan +3.0° → +0.9°) **changed nothing**, so the miss is not a pan calibration error. [lateral_check.py](so101_rl/lateral_check.py) is a hand-guided version of the same check for the arm. Its recording mode has not been tried on the arm yet. Overhead occlusion by the arm was also checked and is not specific to the left side.
+
+### 4.14 Real images read differently: the paired test
+
+The decisive test used the policy itself as the measuring instrument ([paired_real_sim.py](so101_rl/paired_real_sim.py)), on logs from the Nov 29 v5 runs:
+1. **Pick a frame:** in each run, the frame 0.2 s before the gripper first closes.
+2. **Place the sim cube:** fit its position and yaw so the sim wrist view's red cube matches the real one. This gave 24 cases, with the cube 4–18 mm to the robot's left of the jaw midpoint in all but one.
+3. **Compare:** feed the policy the same joint readings with the real images, and again with the sim images rendered at that pose.
+
+| Pan action (− = toward the robot's left, the needed correction) | Mean over 24 cases |
+|---|---|
+| Sim overhead + sim wrist | **−0.20** |
+| Real overhead + real wrist | **+0.08** |
+| Real wrist + sim overhead | −0.11 |
+| Sim wrist + real overhead | −0.18 |
+
+With sim images, v5 turns left to centre over the cube. With real images of the same scene, it doesn't. Both cameras contribute; the wrist camera more.
+
+![Paired real and sim inputs at the same joints and cube pose, with the policy's pan action](docs/report_media/paired_real_sim.png)
+
+*Three of the 24 cases: the real inputs and the sim inputs rendered at the same joint readings, with the cube at its fitted pose. The yellow dot on the sim bin is a debug marker. v5 turns left only on the sim inputs. v7 (section 4.15) turns left on the real ones too. Case 4 was held out from v7's training.*
+
+**Which image difference matters?** [paired_ablation.py](so101_rl/paired_ablation.py) changed one image property at a time, in both directions:
+
+![Pan action under single image changes, and real vs sim by model](docs/report_media/paired_pan.png)
+
+*Left: v5 400k with one property changed at a time. Orange bars are changes that make sim look like real. The dashed lines mark the unchanged sim and real images. Right: the mean pan action on real and sim images for each model.*
+
+- **Shadows are not the cue.** Softening the light or turning shadows off kept the correction (−0.18 and −0.37). So did blur plus noise.
+- **Brightness and cube colour, together, are the cue.** The real table is grey; the sim table renders clipped white. The real cube is darker and slightly magenta (wrist RGB 126/35/46, against the sim's 158/26/20).
+  - **Sim made real-like:** darkening the sim images or recolouring the cube each weakened the correction a little. All the real-like changes together removed it (−0.01).
+  - **Real made sim-like:** brightening the real table to white and recolouring the cube to the sim red restored most of it (−0.15).
+
+### 4.15 Closing the image gap: v6 and v7
+
+**v6: randomize the cue.** A new opt-in randomization factor, `soft_light` ([randomization_ranges_v4_softlight.json](so101_rl/randomization_ranges_v4_softlight.json)):
+- **Soft light:** moves part of the light into an even, shadow-free fill.
+- **Shadows off** in 30% of episodes.
+- **Cube colour:** hue, saturation and brightness varied to cover the real cube.
+
+A MuJoCo detail mattered here: a shadow also blocks the light's own ambient term, so the shadow-free fill has to come from the headlight. With only the v3 factors on, the v3 draws are unchanged (checked on 200 samples).
+
+v6 fine-tuned v5 400k for 500k steps with this factor (1.8 h). It only narrowed the gap. On real images, the pan action was still positive (+0.10 to +0.17 at 100k–300k), and the sim-image correction weakened (−0.06 to −0.11).
+
+**v7: train the image heads to agree** ([finetune_consistency.py](so101_rl/finetune_consistency.py)). This is a supervised fine-tune on paired frames, not PPO:
+- **Pairs** ([build_real_pairs.py](so101_rl/build_real_pairs.py)): every policy frame of the 24 runs, from the start up to the case frame, paired with the sim render at the logged joints and the fitted cube pose. Frames where the real and sim cube masks disagree (IoU < 0.5) were dropped, since the cube may have been pushed or the wrist view is off away from grasp height. That leaves 537 pairs.
+- **Real-frame target:** on each real frame (plus 4 copies with mild colour and brightness jitter), the student must output what the frozen v5 outputs on the paired sim frame. A small extra term matches the keypoint features.
+- **Sim anchor:** on the sim pair frames, plus 2,278 frames from fresh randomized rollouts, the student must keep v5's own actions.
+- **Trained:** only the image heads (the keypoint layer, its projection and the softmax temperature). The ImageNet backbones, the actor, the critic and the joint-state branch are unchanged from v5 400k.
+- **Hold-out:** every fourth case (6 of 24) was kept out of training.
+
+| | v5 400k | v6 (100k–300k) | **v7** |
+|---|---|---|---|
+| Pan on real images, all 24 cases | +0.08 | +0.10 to +0.17 | **−0.22** |
+| Pan on sim images, same cases | −0.20 | −0.06 to −0.11 | −0.19 |
+| Held-out 6 cases, pan on real images (v5 on sim: −0.26) | +0.03 | | **−0.28** |
+| Plain sim, 3×3 grid, 2:0:1 delay | 57/72 | | 58/72 |
+
+v7 reads the real images the way v5 reads sim ones, including on the held-out cases, and its sim performance is unchanged. It is released as the pre-release `ppo-v7-consistency` for the real-arm test.
+
+**Limits:**
+- **One session:** all real frames are from one session (Nov 29, about 20:10–21:00) under one lighting, and 18 of the 24 cases were used in training.
+- **Near-grasp frames only:** further from the table, the wrist view still disagrees.
+- **Pan is a proxy:** the pan action is a stand-in for centring. The real test is whether the jaws now go around the cube.
+- **One seed.**
+
 ---
 
 ## 5. Evaluation methodology
@@ -340,7 +461,8 @@ All of these settings together cut the starting model to 22% in sim, about its r
 - **Protocols written in advance:** [PROTOCOL.md](so101_rl/outputs/suite_eval/PROTOCOL.md) (v1) and [PROTOCOL_v2.md](so101_rl/outputs/suite_eval/PROTOCOL_v2.md) fix the candidate checkpoints, the delays and the selection rule: highest total success over 3 delays, ties going to collision-free success, then to the later step.
 - **Success definition:** Tony's placement check, plus contact checks at every physics substep. Self-contact, tipping and curtain contact all count as prohibited.
 - **Uncertainty:** results are reported as counts with Wilson 95% intervals ([report_final_test.py](so101_rl/report_final_test.py)). With 20–72 episodes per number, differences under about 15 points are treated as noise.
-- **Closed-loop only:** offline action error did not predict success, so every number in this report comes from running the policy.
+- **Closed-loop only:** offline action error did not predict success, so every success rate in this report comes from running the policy.
+- **Paired real/sim inputs** (from Nov 29): the policy's action on real frames is compared with its action on sim frames rendered at the same joints and fitted cube pose. This separates "the policy sees the scene differently" from "the scene or the arm is different". The pan numbers in 4.14–4.15 are this kind of open-loop check, not success rates.
 
 ---
 
@@ -357,6 +479,10 @@ All of these settings together cut the starting model to 22% in sim, about its r
 | Scene changes break old models and data | Measured scene, curtain fix and camera refit each changed the observations | Re-render datasets from archived states (`make_perturbed_parallel.py --clean`); keep the scene/camera version with each run; release notes say which scene a model needs |
 | Git LFS false "modified" files | 18 assets are stored as plain files although `.gitattributes` routes them through LFS | A local `.git/info/attributes` override. The team-level fix is still open |
 | Display-idle rendering | One overnight grid run took 17 h with OpenGL context warnings | Rerun in daytime. Totals matched the overnight run, so the warnings were harmless |
+| Randomized grid not seeded | Repeated randomized grid runs gave different cells | Treat repeats as independent samples and pool them |
+| Soft light had no effect at first | MuJoCo shadows also block a light's own ambient term, so raising it did not fill the shadows | Move the fill to the headlight ambient |
+| Pairs away from grasp height | The wrist refit only holds near the table, so earlier frames' cube masks disagree | Drop pairs whose real and sim cube masks overlap less than IoU 0.5 |
+| Moving data between machines | Real runs are recorded on another machine | Share run logs and model bundles as GitHub release assets |
 
 ---
 
@@ -368,21 +494,29 @@ All of these settings together cut the starting model to 22% in sim, about its r
 4. **Randomization needs a policy that can still succeed.** Full-strength ranges gave PPO no successes to learn from. A curriculum plus per-factor caps made randomized training work.
 5. **Choose the benchmark that matches the deployment target.** Plain-sim checks favored 600k; the real-like v3 settings favored 800k. Which checkpoint is "best" depends on the benchmark.
 6. **Make each fix a single, testable change.** The resync rule, the curtain fix, the camera refit and the joint offsets each landed as an isolated commit, with a test or a before/after measurement.
+7. **A geometrically correct scene can still look different to the policy.** The left-side miss looked like a pan calibration error and was fitted as one, but correcting the offset changed nothing. Swapping real and sim images at the same pose showed the policy simply did not see the offset on real images.
+8. **Use the real failure to build the check.** The paired test turned 24 real grasps into a measurement that takes minutes in sim. It also became the acceptance test and, through the pairs, the training data for v7.
+9. **Broad randomization is a blunt tool for a specific gap.** v6 randomized the cue the ablation found and only narrowed the gap. Training directly on paired real/sim frames closed it.
 
 ---
 
 ## 8. Open items and next steps
 
-1. **Real-arm test of v3 800k vs the refit 500k model:**
-   - the same 3×3 grid of cube positions, 2 trials per cell
-   - each failure labeled: too high, sideways miss, grasp slip, dropped outside the bin, or stalled
+1. **Real-arm test of v7 vs v5 400k:**
+   - the same cube positions, from the robot's right to its left
+   - each failure labeled: stuck on top of the cube, pushed, closed off centre, dropped, or stalled
    - start with `run_real.py --dry-run --show`
-2. **Paired real/sim camera validation** at several matched poses, with landmarks in a shared frame ([docs/sim2real.md](docs/sim2real.md)). This includes **measuring the wrist camera's pose** by hand-eye calibration, since the current one comes from CAD.
+   - a session under different lighting, to see whether v7's fix holds outside the one session it was trained on
+   - send the run logs back: the paired test is then rerun on them, and if the gap returns, v7 is fine-tuned again on the combined pairs
+2. **Camera validation, remaining parts** ([docs/sim2real.md](docs/sim2real.md)):
+   - landmarks in a shared frame at several matched poses, with held-out views
+   - a wrist fit that also holds away from grasp height (now 10–25 px off there), ideally from board-based hand-eye calibration
 3. **Unbiased result for the current recipe:** run the frozen `heldout_v2` suite once on 3 seeds per condition (PROTOCOL_v2). This needs a retrain in the corrected scene, since the v2 seeds and datasets were built with the old camera.
 4. **Nominal vs randomized at equal recipe** (the proposal's core question): the v2 pilot shows no difference in sim. The real-arm comparison is still to come.
 5. **Policy jitter:** PPO policies reverse direction 1.5–5 times per second per joint, against 0.7–1.8 in the human demos. Candidate fixes are a penalty on action changes, a low-pass filter at deployment, or ACT-style temporal smoothing.
 6. **Shadow artifacts:** some randomized light angles produce MuJoCo shadow-map speckles (v2 #2 in the randomization figure). Check whether a shadow bias or light-angle limit removes them, and whether Tony's renders have them too.
 7. **Near-base and near-left cube positions** remain the weakest region in every iteration.
+8. **Recovering from an off-centre approach** is still weak in sim (about a third of off-centre starts succeed), even after training on such starts (v4, v5).
 
 ---
 
@@ -403,22 +537,36 @@ python grid_eval.py --policies outputs\ppo\ft_real_v3_s1\model_800000.zip --grid
   --randomize appearance camera friction actuator calibration
 # Tony's suites (validation for selection, final test once)
 python eval_suite.py --help
+# grasp diagnosis in the weak cells
+python diagnose_grasps.py --help
+# paired real/sim test on real run logs (build the cases once, then evaluate any bundle)
+python paired_real_sim.py build (Get-ChildItem <runs> -Directory).FullName --out outputs\paired\v5_cases.npz
+python paired_real_sim.py eval outputs\paired\v5_cases.npz outputs\deploy\ft_real_v7_consistency_s1
+python paired_ablation.py outputs\paired\v5_cases.npz outputs\deploy\ft_real_v5_recentre_s1_400k
+# v7: real/sim pairs, then the image-head consistency fine-tune
+python build_real_pairs.py outputs\paired\v5_cases.npz <runs> --out outputs\paired\pairs_v5.npz
+python finetune_consistency.py --help
 # real arm (dry run first)
 python run_real.py <bundle> --overhead <idx> --wrist <idx> --dry-run --show
 ```
 
 **Released models** (GitHub releases on `tonyli2/rl-so101`):
-- `ppo-v2-randomized-refit-500k`: the current refit model.
+- `ppo-v7-consistency` (pre-release): v5 400k with image heads fine-tuned on real/sim pairs. **Current candidate.**
+- `ppo-v5-recentre-400k` (pre-release): near-grasp starts, tested on the arm Nov 29.
+- `ppo-v3-real-robustness-800k`: the v3 800k and 600k checkpoints, tested on the arm Nov 29.
+- `ppo-v2-randomized-refit-500k`: the refit model that v3 started from.
 - `ppo-v2-randomized-s1-1300k`: superseded; trained with the old camera pose.
 
 **Branches:**
 - `kammy`: main development.
-- `sim2real-robustness`: the v3 settings.
+- `sim2real-robustness`: v3 and later (randomization settings, near-grasp starts, the paired tools, v7).
 - `main`: shared scene, camera and calibration changes.
 
 **Where the results are:**
 - `so101_rl/outputs/suite_eval/`: suite results
 - `so101_rl/outputs/ppo/<run>/eval_history.json`: training checks
 - `so101_rl/outputs/grid_eval/`: grid results
+- `so101_rl/outputs/diag_grasp/`: grasp diagnosis
+- `so101_rl/outputs/paired/`: paired cases, pairs, ablation and per-model paired results
 
 The figures in this report are in [docs/report_media/](docs/report_media/).
