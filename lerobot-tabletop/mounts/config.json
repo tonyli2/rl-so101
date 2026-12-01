@@ -7,9 +7,9 @@
     "Adapter registration retained by translating the follower from the front-view left adapter to the front-view right adapter; orientation unchanged."
   ],
   "task": {
-    "_position_note": "Measured axis-aligned nearest corners in pole-front tabletop frame: bin outside near-left (0.024, 0.20), cube near-right (-0.07, 0.26) metres. Centres: bin (0.073, 0.249), cube (-0.085, 0.275); converted to world coordinates below.",
-    "cube_position": [0.2550305, 0.20103212, 0.015],
-    "box_position": [0.2290305, 0.04303212, 0.0],
+    "_position_note": "Measured axis-aligned nearest corners in pole-front tabletop frame: bin outside near-left (0.024, 0.20), cube near-right (-0.07, 0.26) metres. Centres: bin (0.073, 0.249), cube (-0.085, 0.275). Converted to world coordinates these were cube (0.2550305, 0.20103212) and bin (0.2290305, 0.04303212), but the real objects at those marks sit further from the arm (2026-11-30 camera fits, docs/sim2real.md): cube +0.020 x, +0.036 y (11 ruler spots, overhead and wrist agree); bin +0.030 x, +0.035 y (12 overhead start frames of the v7 real runs). The positions below include those shifts. The pole-frame-to-world conversion is therefore off by about 3.5 cm sideways; do not convert new pole-frame measurements with it unchanged.",
+    "cube_position": [0.2750305, 0.23703212, 0.015],
+    "box_position": [0.2590305, 0.07803212, 0.0],
     "cube_mass_kg": 0.01021,
     "cube_rgba": [0.95, 0.15, 0.12, 1.0],
     "bin_rgba": [0.5, 0.5, 0.5, 1.0]

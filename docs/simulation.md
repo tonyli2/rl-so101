@@ -70,8 +70,14 @@ The measured default object centres in the pole-front tabletop frame are cube
 (-8.5, 27.5) cm and bin (7.3, 24.9) cm, with edges aligned to the axes.
 These come from the cube's near-right corner (-7, 26) cm and the bin's outside
 near-left corner (2.4, 20) cm, using the 3 cm cube and 9.8 cm outer bin width.
-Their MuJoCo world positions are respectively (0.2550305, 0.20103212, 0.015) m
-and (0.2290305, 0.04303212, 0) m; the bin body origin is at its bottom.
+Converting those with the scene's pole-frame transform gave cube (0.2550305,
+0.20103212, 0.015) m and bin (0.2290305, 0.04303212, 0) m, but camera fits on
+2026-11-30 showed the real objects at those marks sit further from the arm. The
+scene now uses cube (0.2750305, 0.23703212, 0.015) m and bin (0.2590305,
+0.07803212, 0) m (shifts +2.0/+3.6 cm and +3.0/+3.5 cm in x/y; see
+[sim2real.md](sim2real.md)). The bin body origin is at its bottom. The
+pole-frame-to-world conversion is off by about 3.5 cm sideways, so do not use it
+unchanged for new pole-frame measurements.
 
 Three simple 2 mm thick, finite box panels represent the paper curtains. Their
 **interior faces**, measured from the midpoint of the upright's front face at

@@ -6,6 +6,26 @@ Applying calibration parameters is not proof that the complete image pipelines
 or camera-to-robot registrations agree. Check this before attributing a transfer
 failure solely to the policy, demonstration count, or training duration.
 
+## Object layout (2026-11-30 fix)
+
+The real cube and bin at their tabletop marks sat further from the arm than the
+scene placed them, by the same amount everywhere. That put the "centre" cube at
+the edge of the ±4 cm training range and the left cubes outside it.
+
+- Cube: +2.0 cm x, +3.6 cm y (toward the robot's left). Measured at 11 ruler
+  spots, where the overhead and wrist cameras agree within about 0.5 cm and the
+  offset is constant within ±0.4 cm. The A/B run start frames give the same
+  offset.
+- Bin: +3.0 cm x, +3.5 cm y. Measured from the overhead start frames of 12 v7 real
+  runs (edge match 0.70 vs 0.55 at the old spot).
+- `lerobot-tabletop/mounts/config.json` `cube_position` / `box_position` now
+  include these shifts. Training randomization centres on them.
+- A real test with cubes moved 3.6 cm right and 2 cm back confirmed the offset
+  before the scene was changed.
+- The likely cause is the pole-frame-to-arm conversion (the follower's adapter
+  registration). It has not been confirmed by a camera-free touch test.
+- Policies up to v7 and the frozen `heldout_v2` suite use the old positions.
+
 ## Current camera status
 
 - Native image size: 640×480. Each camera uses its own measured fx, fy, cx, cy.
