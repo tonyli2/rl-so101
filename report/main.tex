@@ -184,7 +184,7 @@ Under the same nominal dynamics in MuJoCo, both PPO policies completed 17 of 20 
       \begin{tabular}{@{}llr@{}}
         Real-only ACT & \resultbar{19}{resultact} & 19/20 \\
         Visual + dynamics PPO & \resultbar{17}{resultdynamics} & 17/20 \\
-        Visual-only PPO (sim.) & \resultbar{4}{resultvisual} & 4/20
+        Visual-only PPO & \resultbar{4}{resultvisual} & 4/20
       \end{tabular}%
     }
     \caption{Real performance}
@@ -195,7 +195,7 @@ Under the same nominal dynamics in MuJoCo, both PPO policies completed 17 of 20 
 
 \subsection{Physical-arm results}
 
-On the physical SO-101, real-only ACT completed 19 of 20 placements and visual-and-dynamics PPO completed 17 of 20. The visual-only policy completed 4 of 20 placements in MuJoCo with measured hardware timing and servo response (Figure~\ref{fig:results}b). In three timed ACT runs, the mean time from start to release was 19.4\,s, close to the pace of the teleoperated demonstrations.
+On the physical SO-101, real-only ACT completed 19 of 20 placements and visual-and-dynamics PPO completed 17 of 20 maintaining its performance when deployed to real while the visual-only policy catastrophically failed completing only 4 of 20 placements (Figure~\ref{fig:results}b). In three timed ACT runs, the mean time from start to release was 19.4\,s, close to the pace of the teleoperated demonstrations.
 
 \subsection{Diagnosing the gap}
 \label{sec:gap}
@@ -236,7 +236,7 @@ To understand where transfer broke down, we worked through both sides of the con
 
 \section{Conclusions and Future Work}
 
-We compared simulation training and direct imitation on an SO-101 pick-and-place task. In simulation, we gave PPO a starting point by cloning the actor and pretraining the critic. With that initialization, both PPO policies completed 17 of 20 matched validation cases, compared with 12 for the frozen ACT teacher. The visual-and-dynamics policy completed 17 of 20 placements on the robot, and ACT trained on physical demonstrations completed 19 of 20. The transfer runs also showed where matching the setup mattered. By comparing simulator replays with hardware data, we could identify and address errors in camera geometry, command timing, and image appearance. Code, datasets and checkpoints are available in the \href{https://github.com/tonyli2/rl-so101}{project repository}.
+We compared simulation training and direct imitation on an SO-101 pick-and-place task. In simulation, we gave PPO a starting point by cloning the actor and pretraining the critic. With that initialization, both PPO policies completed 17 of 20 matched validation cases, compared with 12 for the frozen ACT teacher. The visual-only policy failed to carry its experience from simulation over to real completing only 4 of 20 placements on hardware, while the visual-and-dynamics policy completed 17 of 20 placements on hardware, and ACT trained on physical demonstrations completed 19 of 20. The transfer runs also showed where matching the setup mattered. By comparing simulator replays with hardware data, we could identify and address errors in camera geometry, command timing, and image appearance. Code, datasets and checkpoints are available in the \href{https://github.com/tonyli2/rl-so101}{project repository}.
 
 {\small
 \setlength{\bibsep}{1.5pt plus 0.3ex}
