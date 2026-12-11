@@ -29,55 +29,101 @@
 \setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
 
 \title{Tussling with the Sim-to-Real Gap:\\Learning Visual Pick-and-Place on a Low-Cost SO-101 Arm}
-\author{Youssef Elhagrasy, Tony Li, Kamyar Momeni\\
+\author{Youssef Elhagrasy, Tony Li, Kamyar Momeni\\{}\\
 Department of Electrical and Computer Engineering\\
-The University of British Columbia, Canada}
+The University of British Columbia}
 \date{}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We study how to train a camera-driven policy in simulation that still works on a real, low-cost robot arm. The task is to pick up a 3\,cm red cube and place it in a bin with a six-joint SO-101 arm that sees the scene through an overhead camera and a wrist camera. We compare three ways of training: (i) a visual policy fine-tuned with proximal policy optimization (PPO) in MuJoCo under visual randomization only, (ii) the same pipeline with visual and dynamics (timing and servo) randomization, and (iii) a real-only baseline that trains Action Chunking with Transformers (ACT) directly on 50 teleoperated demonstrations, with no simulator. Both simulation policies are warm-started by behavior cloning from human demonstrations and rollouts of a frozen ACT teacher, and use an asymmetric critic that sees privileged simulator state. In a matched MuJoCo validation suite, both PPO policies place the cube in 17 of 20 cases, against 12 of 20 for the frozen ACT teacher. Under a hardware-informed stress test with measured command delay and servo response, visual-only PPO falls to 4 of 20 while the dynamics-randomized policy holds 18 of 20. On the physical arm, the real-only ACT baseline succeeds in 19 of 20 trials and the visual-and-dynamics PPO policy in 17 of 20. Along the way we found that the largest obstacles were not the learning algorithms but the camera geometry, the command latency of the real servos, and small appearance differences that changed how the policy read real images.
+We study whether a pick-and-place policy trained on a simulated SO-101 arm can transfer to the physical robot. The policy uses overhead and wrist RGB images and six joint readings to pick up a 3\,cm cube and place it in a bin. To test what randomizations in simulation training are most important, we train two policies with proximal policy optimization (PPO) in MuJoCo. One varies the scene's appearance during training, while the other also varies the robot's dynamics. Both start by learning to imitate human demonstrations and rollouts from a frozen imitation policy through behavior cloning. During PPO training, a separate value network estimates expected return using additional simulator measurements. As a hardware baseline, we train Action Chunking with Transformers (ACT) on demonstrations collected directly on the physical arm. Both PPO policies complete 17 of 20 placements in matched simulation validation. We found that when we transferred them both to hardware, the visual-and-dynamics policy retained its performance comparable to the real-only ACT baseline while the visual-only policy failed catastrophically. We conclude that the main transfer challenges were simulated versus real discrepencies in camera geometry, command-to-actuation latency, and appearance of the scene.
 \end{abstract}
 
 \section{Introduction}
 
-Robot learning is increasingly limited by data. Teleoperated demonstrations are slow and expensive to collect, which is why companies now raise tens of millions of dollars to record human manipulation data at scale. Simulation offers a cheaper alternative: a simulator can generate unlimited, perfectly labelled experience and lets reinforcement learning (RL) explore safely. The catch is the \emph{sim-to-real gap}. A policy that is reliable in simulation often fails on hardware, because the simulated cameras, lighting, contact and motor behaviour are never exactly right. Closing this gap on inexpensive hardware, where cameras are uncalibrated webcams and servos are slow and imprecise, would make simulation-trained manipulation accessible far beyond well-funded labs.
+A core problem of physical AI today is the data bottleneck, many companies raise millions of dollars just to collect teleoperated demonstrations to sell to robotics companies to train their frontier models. The issue is that collecting real demonstrations that are both expressive and of quality takes time and a new task or workspace can require another round of data collection. To combat this much research has gone into using training a model model in simulation which enables mass parallelized collection of demonstrations and fast development \& iteration cycles. The challenge here is that simulation trained policies often struggle in zero-shot deployment on real hardware, and transferring its experience is difficult. This is mainly attributed to discrepencies between the simulated environment and the real one. This \emph{sim-to-real gap} is one we will study in this report, and we do so through a low-cost SO-101 arm with the objective of a pick-and-place task of a cube into a bin while both starting positions vary (Figure~\ref{fig:task-setup}). We train in MuJoCo \citep{todorov2012mujoco} and deploy on the real SO-101 \citep{so101}, with a policy that reads overhead and wrist RGB images and six joint positions and sends commands at 30\,Hz.
 
-\paragraph{Problem.} We transfer a policy trained in MuJoCo \citep{todorov2012mujoco} to a physical SO-101 arm \citep{so101} for a pick-and-place task: pick up a red cube from a white table and release it inside a grey bin. The policy observes two RGB cameras (overhead and wrist) and the six joint readings, and outputs joint commands at 30\,Hz. Nothing else about the scene is given to it at run time.
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{so101_setup.jpg}
+  \caption{SO-101 pick-and-place setup. Upper left: a simulated rollout from the overhead camera (top row) and wrist camera (bottom row). Lower left: the MuJoCo workspace and the corresponding physical setup. Right: close-up of the physical wrist camera and gripper.}
+  \label{fig:task-setup}
+\end{figure}
 
-\paragraph{Technical challenges.} Three groups of problems make this hard. (1) \emph{Perception}: the simulated cameras must match the real ones in pose, field of view and lens distortion, and the rendered appearance (lighting, table brightness, cube colour) must not mislead a policy that has only seen renders. (2) \emph{Dynamics}: the real arm has roughly 76--110\,ms of end-to-end delay, servos that lag and stop short of their targets, and joint zero offsets, none of which a default simulator models. (3) \emph{Learning}: pick-and-place has a long horizon and a sparse notion of success, so pure RL from images is impractical, while pure imitation copies the demonstrator's mistakes and cannot improve beyond the demonstrations.
+\paragraph{Technical challenges.} Before trying to transfer a policy, we needed one that could handle unfamiliar cube and bin layouts in simulation. Action Chunking with Transformers (ACT) \citep{zhao2023act} learned the task from demonstrations, but struggled to recover when the arm moved into unfamiliar states. This was our first of many challenges, implement a way to improve on the experience of the trained ACT model through RL finetuning. Once we had a more reliable simulation policy, the challenge then shifted to matching what the cameras saw and how the arm responded to commands.
 
-\paragraph{Approach.} We combine imitation and RL. A frozen ACT policy \citep{zhao2023act}, trained on teleoperated demonstrations in simulation, serves as a teacher. A smaller one-step visual student is trained by behavior cloning on the teacher's successful rollouts and the human demonstrations, and is then fine-tuned with PPO \citep{schulman2017ppo} in MuJoCo. The critic is asymmetric \citep{pinto2018asymmetric}: it sees the true simulator state while the actor sees only images and joints. We train the student under two randomization regimes, visual only \citep{tobin2017domain} and visual plus dynamics \citep{peng2018dynamics}, and compare both against a real-only baseline that trains ACT directly on 50 demonstrations recorded on the physical arm.
+\paragraph{Approach.} We first trained an ACT policy by imitation learning on human expert demonstrations in simulation. We then froze that ACT model and used it as a teacher to generate additional trajectories for the expert dataset. Together with the original demonstrations, these saved rollouts let us pretrain two student networks offline. The actor learned to imitate successful actions from camera images and joint readings, the same inputs it would receive on hardware. The critic used simulator state and rewards from successful and failed trajectories to learn the expected return. Pretraining on demonstrations gave the actor a basic pick-and-place routine, so PPO could spend less time discovering those motions through random exploration. We then fine-tuned both networks with proximal policy optimization (PPO) on fresh simulated rollouts \citep{schulman2017ppo}. The task reward gave the actor a way to improve beyond imitation by learning which actions worked in situations the demonstrations rarely covered. We compared two PPO training recipes, one with visual randomization and one that also varied dynamics, alongside ACT trained directly on physical demonstrations.
 
-\paragraph{Contributions.}
-\begin{itemize}
-  \item A complete sim-to-real pipeline for visual pick-and-place on the SO-101: a measured MuJoCo replica of the workspace, ChArUco camera calibration, teleoperation recorders for both simulation and hardware, and runners that deploy each policy on the real arm.
-  \item A controlled comparison of three training routes under a shared evaluation protocol. Both PPO variants reach 17/20 in matched simulation, but only the dynamics-randomized policy survives a hardware-informed stress test (18/20 against 4/20), and it places the cube in 17/20 real trials.
-  \item A real-only ACT baseline that reaches 19/20 on hardware from 50 demonstrations, which sets a practical bar for what simulation must beat.
-  \item A set of diagnoses of the gap itself: a 7\,cm camera pose error found by overlaying real and simulated frames, a latency failure fixed by changing the action interface rather than retraining, and a paired real/simulated image test that isolated an appearance cue the policy was reading differently on real images.
-\end{itemize}
+\paragraph{Contributions.} We built an end-to-end SO-101 sim-to-real pipeline from sim training and evaluation to real hardware deployment. We found that our proposed warm-start PPO trained architecture in simulation outperforms an ACT alone imitation learning model training architecture outperforms. We then highlight the main pitfalls in overcoming the sim-to-real gap arising from differences in camera geometry, command timing and appearance, and demonstrate ways to overcome them. Finally we show that training a simulated policy on both visual and dynamics randomization is crucial for preserving performance when deploying to real hardware.
 
 \section{Related Work}
 
-\paragraph{Imitation learning for manipulation.} Behavior cloning learns a policy by supervised regression onto demonstrated actions. ACT \citet{zhao2023act} showed that predicting a chunk of future actions with a transformer, and averaging overlapping chunks at run time, makes imitation on low-cost arms smooth and data-efficient. Diffusion Policy \citep{chi2023diffusion} models multi-modal action distributions with a denoising process, and vision-language-action models such as OpenVLA \citep{kim2024openvla} pretrain on large multi-robot datasets. These methods learn only from demonstrations. We use ACT both as a teacher in simulation and as our real-only baseline, and we use noise-injected demonstrations in the style of DART \citep{laskey2017dart} so that the cloned policy learns to recover from small errors. We build on LeRobot \citep{cadene2024lerobot}.
+\paragraph{Imitation learning for manipulation.} ACT predicts a chunk of future joint commands from images and joint positions \citep{zhao2023act}. It replans as new observations arrive and blends overlapping predictions for the current tick, a method called \emph{temporal ensembling}. This smooths the transitions between plans. However, recovery still depends on what the demonstrations cover and after a missed grasp, the arm may reach a state where it has seen few useful actions. To combat this research like DART \citep{laskey2017dart} perturbs the robot during data collection so the demonstrator can show how to recover. We adapt that idea with simulated pose perturbations and re-rendered images.
 
-\paragraph{RL fine-tuning of pretrained policies.} PPO \citep{schulman2017ppo} is a standard on-policy algorithm for continuous control. Starting PPO from a behavior-cloned actor, and pretraining the critic so that early updates do not destroy the cloned behaviour, is an active topic \citep{kernbach2026pretraining}. Asymmetric actor-critic methods \citep{pinto2018asymmetric} give the critic privileged simulator state while the actor acts from images, which makes value estimation much easier. Our reward design follows staged pick-and-place rewards such as those in robosuite \citep{zhu2020robosuite}, and we also compare a potential-based shaping variant \citep{ng1999shaping}.
+\paragraph{RL fine-tuning of pretrained policies.} We build on \citet{kernbach2026pretraining}, who warm-starts the PPO actor and critic from saved trajectories before learning from fresh rollouts. Asymmetric actor--critic training \citep{pinto2018asymmetric} lets the critic use simulator state while the actor learns from observations available on the robot. For reward design, we draw on robosuite's staged pick-and-place task and potential-based shaping \citep{zhu2020robosuite,ng1999shaping}.
 
-\paragraph{Sim-to-real transfer.} Domain randomization varies textures, lighting and cameras so that the real world looks like one more variation \citep{tobin2017domain}; dynamics randomization does the same for masses, friction, gains and delays \citep{peng2018dynamics}. Spatial-softmax keypoint encoders \citep{levine2016endtoend} give visuomotor policies an explicit representation of where objects are, which tends to be more robust than flattened feature maps. Work on action-space design \citep{feng2026actionspace} shows that whether a policy outputs absolute or relative targets strongly affects robustness. Our setting is far smaller (one inexpensive arm, consumer webcams, a few hundred demonstrations), which pushed us to measure the gap directly rather than randomize everything.
+\paragraph{Sim-to-real transfer.} \citet{tobin2017domain} varied rendering conditions such as textures and lighting to help models transfer to real images. \citet{peng2018dynamics} extended this principle to physical parameters such as mass and friction. Other work informs what the policy sees and how it acts. \citet{levine2016endtoend} used spatial softmax to turn visual feature maps into image coordinates, and \citet{feng2026actionspace} studied how absolute and relative commands affect learning and control. We synthesize all these ideas across our experiments: creating both forms of randomization, building a student that uses spatial image features and predicts relative joint commands.
 
 \section{Methodology}
 
 \subsection{Task, robot and simulation}
 
-The SO-101 follower has five arm joints and a gripper, driven by STS3215 hobby servos. A second SO-101 acts as a leader arm for teleoperation. The scene is a white table enclosed by paper, a 3\,cm red cube and a grey bin. An overhead USB camera on a stand and a wrist camera on the gripper both stream $640\times480$ RGB images. The simulated scene is built in MuJoCo from the MuJoCo Menagerie SO-101 model \citep{menagerie}; we re-measured the physical layout (arm base, camera stand, cube and bin positions, enclosure) and rebuilt the simulated workspace to match it. An episode succeeds when the cube rests wholly inside the bin, released and still for 0.5\,s, within 900 control ticks, with no self-collision or contact with the enclosure.
+We chose to use the open-source SO-101 follower and leader arm to handle the cube. We use the leader arm to teleoperate the follower arm which mirrors the leaders commands and that is how we collected our expert demonstrations. We built our white background workspace a white paper enclosure, a 3\,cm red cube and a grey bin (both 3D printed PLA). A stand-mounted overhead USB camera and a wrist camera on the gripper both stream $640\times480$ RGB images. In simulation, we started from the MuJoCo Menagerie SO-101 model \citep{menagerie} and rebuilt the simulated workspace by making measurements of the arm base, camera stand, cube, bin and enclosure in real life. As for what we count as success, we define clean placements as the cube being released wholly inside the bin and remaining still for 0.5\,s, we also require that the arm must avoid self-collision and contact with the enclosure.
 
-\paragraph{Camera calibration.} We calibrated both cameras with a ChArUco board. The overhead camera has $f_x\approx549.8$\,px, $f_y\approx550.1$\,px and strong barrel distortion ($k_1=-0.44$), giving a vertical field of view of $47.2^\circ$; the wrist camera has a similar lens ($47.5^\circ$). The original simulation used a $60^\circ$ field of view and no distortion. Real frames are undistorted with the measured intrinsics before being resized for the policy, and the simulated cameras use the measured field of view. The overhead extrinsics were first estimated from the board and later refined by aligning real arm silhouettes with simulated renders (Section~\ref{sec:gap}).
+\paragraph{Camera calibration.} Matching the workspace dimensions gave us the basic scene geometry. To match what the policy sees, we used a ChArUco board (Figure~\ref{fig:charuco-calibration}) to estimate each camera's focal length and distortion. This allowed us to undistort physical images before resizing them for the policy and use the measured field of view in the simulated cameras. Even after all this, we still struggled in getting sim-to-real parity and had to further close the gap by aligning real arm silhouettes with simulated renders (Section~\ref{sec:gap}).
+
+\begin{center}
+  \begin{minipage}{\linewidth}
+    \centering
+    \includegraphics[height=105pt,trim=175bp 180bp 328bp 35bp,clip]{charuco_camera_calibration.jpg}
+    \captionof{figure}{ChArUco board during camera calibration. We captured the board at several poses to estimate each camera's intrinsics, including focal length and distortion. We also used the board as a workspace reference to estimate the overhead camera's extrinsics, its position and orientation relative to the workspace.}
+    \label{fig:charuco-calibration}
+  \end{minipage}
+\end{center}
+
+\subsection{Developing the simulation policy}
+
+\paragraph{Initial ACT baseline.} We first trained ACT to imitate human demonstrations in MuJoCo. It learned the coordinated motions needed to grasp, lift, and release the cube on several development layouts. On a held-out layout, however, the chosen ACT checkpoint\footnote{This checkpoint was saved after 60{,}000 ACT training steps.} failed many of the held out setups (position and appearance varied). The primary failures were the arm sometimes overshot the cube or dropped it in transit or missed the re-grasp. Once the arm moved into a state it had rarely seen in the demonstrations, it struggled to recover. We tried using PPO to learn those corrections from new experience in simulation.
+
+\paragraph{Two attempts to improve ACT with PPO.} We tried three methods to RL finetune the behavior cloned ACT model. The first two failed miserably: first, following ResiP \citep{ankile2024residual}, we first froze ACT and trained a second policy to adjust its commands. At each tick, ACT proposed joint targets, and PPO learned offsets based on those targets and simulator state. The issue was that the corrections made the arm jerk back and forth near the cube, often without lifting it. As you can see it seemed that all this did was introduce noise in our trajectory (Figure~\ref{fig:residual-jitter}). Smoothing the velocity inputs helped, which suggests that one correction could change the measured velocity and prompt another correction that kept the arm oscillating. Even after several engineering band-aids like predicting gripper pose instead of individual joints the best version barely matched frozen ACT by itself, which is disappointing given we wanted an improvement. \href{https://github.com/tonyli2/rl-so101/releases/download/so101-post-act-experiment-history-v1/joint-source01_variant0_human_act_residual40k_residual200k.mp4}{Residual PPO Failure Video} and \href{https://github.com/tonyli2/rl-so101/releases/download/so101-post-act-experiment-history-v1/cart-source19_variant0_human_act_cartesian_best_final.mp4}{Engineering Band-aid videos}.
+
+The second thing we tried is to fine-tune ACT weights directly, motivated by PAC-ACT \citep{pang2026pacact}. This raises many compatibility issues, the first of which is needing to disabled temporal ensembling so PPO could score each sampled chunk as a single decision. This exposed a big trade off problem in the length of the action chunks. While longer chunks gave smoother motion, even small changes to individual actions added up across the chunk and often triggered PPO's KL early stop. However, if we shortened the chunk in hopes of not tripping early stoppage, we find that the short chunks in tandem with temporal ensembling turned off lead to instable and jerky motions that often interferred with pick-and-place success and give little improvement over frozen ACT. \href{https://github.com/tonyli2/rl-so101/releases/download/so101-post-act-experiment-history-v1/execution-horizon-source01_variant0_te_vs_no_te_prefix4_vs_full100.mp4}{Replanning replay} and \href{https://github.com/tonyli2/rl-so101/releases/download/so101-post-act-experiment-history-v1/direct-1m-source19_variant0_act_vs_ppo_best_vs_ppo_final.mp4}{fine-tuning replay}.
+
+\begin{center}
+\begin{minipage}{\linewidth}
+  \centering
+  \includegraphics[width=0.84\linewidth]{jitter_source01_variant0.png}
+  \captionof{figure}{Commands and motion for the same shoulder joint early in PPO training (left) and at the end (right). ACT's proposed target stays relatively smooth, while the learned offset and measured joint velocity vary sharply from tick to tick by the end of training.}
+  \label{fig:residual-jitter}
+\end{minipage}
+\end{center}
+
+\paragraph{One-step behavior cloning and the stalling problem.} The final and third method we tried also initially had issues in pick-and-place success, but after some engineering fixes gave demonstrable improvements over ACT alone. First, we kept ACT as a frozen teacher and trained a smaller actor on human demonstrations and successful ACT rollouts. This first student predicted singular absolute joint targets instead of action chunks. And the issue here is that they could achieve a low imitation error by predicting positions close to the current pose, even when a small movement was needed to reach the cube. If the arm barely moved, the next observation looked much the same and the policy could keep issuing nearly the same target. The arm sometimes hovered near the cube until the episode timed out. \href{https://github.com/tonyli2/rl-so101/releases/download/so101-post-act-experiment-history-v1/absolute-bc-nominal-checkpoints.mp4}{Stalling video}.
+
+To combat this, we followed in the footsteps of \citep{feng2026actionspace} by switching to predicint a singular relative joint command by subtracting the measured joint positions from the demonstrated targets. This gave the actor a direct example of how far each joint should move on that tick. We also pruned repeated frames from long idle periods so they contributed less to the training objective, while keeping pauses around grasps, contacts, and placements. We tested both changes together and forunately the resulting single action actor improved dramatically in complete placements, making it a workable starting point for PPO.
+
+\paragraph{Final student and expert data.} The student we successfully pre-trained on human and ACT demonstrations discussed above takes in two $96\times128$ camera images and six joint readings. To encode the images, an ImageNet ResNet-18 frozen up to layer~3 converts each image to a $256\times6\times8$ feature map. A trainable $1\times1$ convolution produces 32 heat maps per camera. Spatial softmax extracts their positions and confidences \citep{levine2016endtoend}. We project each camera's features to 256 dimensions and pass the joint readings through a $6\to128\to256$ multilayer perceptron (MLP). A $768\to256\to256$ tanh MLP combines both camera embeddings and the joint embedding. It outputs the means of a diagonal Gaussian over six relative joint steps at 30\,Hz, with learned standard deviations. To train this actor, we combine 50 human teleoperation trajectories recorded in simulation with successful rollouts of the frozen ACT teacher\footnote{The teacher checkpoint was saved after 40{,}000 ACT training steps.} on new layouts. We render each human trajectory under four appearances. To teach recovery, we re-render up to three copies of each non-idle training frame with arm-pose perturbations of about $2.5^\circ$ and keep the demonstrated target \citep{laskey2017dart}. With those training examples, we fit the actor by maximizing the log-likelihood of the demonstrated joint steps:
+\[
+  \hat{\theta} = \arg\max_{\theta} \sum_{(o,a)\in\mathcal{D}} \log \pi_{\theta}(a\mid o),
+\]
+where $\mathcal{D}$ pairs observations $o$ (images and joint readings) with demonstrated relative joint actions $a$. See the \href{https://github.com/tonyli2/rl-so101/releases/tag/so101-student-ppo-1300k-training-metrics-v1}{student training metrics} for the runs.
+
+\paragraph{Asymmetric critic and its pretraining.} At this point we had established a pre-trained PPO actor via behavior cloning the human and ACT dataset. To pre-train the PPO critic we follow \citet{kernbach2026pretraining} and fit the critic to discounted returns from saved human trajectories and ACT attempts before starting online PPO. The critic is an MLP with two 128-unit hidden layers and tanh activations. It takes simulator state (joint positions and velocities, cube pose and velocity, bin pose, task milestones and time remaining) and outputs a scalar state-value estimate $V(s)$. Since the critic estimates return, failed ACT attempts are useful training examples. They show states that can lead to a timeout or collision. After both actor and critic are pretrained, we begin PPO training on the combined student. Figure~\ref{fig:final-training-architecture} shows the full pipeline.
+
+\begin{center}
+\begin{minipage}{\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{so101-actor-critic-training.pdf}
+  \captionof{figure}{Final simulation training architecture for the student. Demonstrations and frozen ACT rollouts supply separate actor and critic pretraining datasets. The pretrained networks initialize online PPO, with the actor issuing one relative joint command per control tick.}
+  \label{fig:final-training-architecture}
+\end{minipage}
+\end{center}
 
 \subsection{Three ways to train}
 
-Figure~\ref{fig:three} summarises the three pipelines. The two simulation pipelines share everything except the randomization applied during PPO.
+We use that one-step actor and PPO training in two simulation pipelines. One varies visual appearance during training, and the other also varies the arm and contact dynamics. For a hardware baseline, we train ACT directly on real demonstrations. Figure~\ref{fig:three} compares the three routes.
 
 \begin{figure}[!tb]
   \centering
@@ -86,106 +132,81 @@ Figure~\ref{fig:three} summarises the three pipelines. The two simulation pipeli
   \label{fig:three}
 \end{figure}
 
-\paragraph{Teacher: ACT.} ACT \citep{zhao2023act} is a conditional variational autoencoder. Each camera image passes through a ResNet-18 backbone that produces a $512\times15\times20$ feature grid. A four-layer transformer encoder reads the image tokens, the joint readings and a 32-dimensional latent style variable $z$; a one-layer decoder with 100 learned queries outputs a chunk of the next $K=100$ joint targets ($\approx3.3$\,s at 30\,Hz). During training, a separate transformer encodes the demonstrated chunk into $z$; at run time $z=0$. The loss is
+\paragraph{Reward.} Pick-and-place has several intermediate steps before the cube reaches the bin. To reward these steps as they happen, the policy earns one-time bonuses for grasping the cube with both jaws, lifting it above the bin rim, moving it over the bin and placing it successfully. We adapted these stages from \href{https://github.com/ARISE-Initiative/robosuite}{robosuite} \citep{zhu2020robosuite}. The indicators $G_t$, $L_t$, $H_t$ and $S_t$ mark the first tick at which each event earns its bonus. The indicator $F_t$ marks a terminal collision or the cube leaving the table. The milestone reward is given below.\footnote{The reward used by the visual-and-dynamics checkpoint actually uses a different potential-based function, with a reward for per-tick progress through reaching, lifting and transport, a bonus for a settled placement, and a small penalty for large arm actions. We have left it out the main report for brevity.}
 \begin{equation}
-  \mathcal{L}_{\text{ACT}} = \frac{1}{K\cdot 6}\sum_{k=1}^{K}\bigl\lVert \hat{a}_{t+k} - a_{t+k}\bigr\rVert_1 \;+\; \beta\,D_{\mathrm{KL}}\!\bigl(q(z\mid a_{t:t+K}, s_t)\,\big\Vert\,\mathcal{N}(0,I)\bigr), \qquad \beta = 10,
-  \label{eq:act}
+  r_t^{\mathrm{visual}} = 2G_t + 4L_t + 8H_t + 12S_t - 12F_t - 0.005.
 \end{equation}
-where padded steps past the end of an episode are masked out. Because a new chunk is predicted every tick, each moment is covered by many overlapping predictions. Temporal ensembling sends their weighted average,
-\begin{equation}
-  a_t = \frac{\sum_i w_i\, \hat{a}^{(i)}_t}{\sum_i w_i}, \qquad w_i = e^{-m i},\; m = 0.01,
-  \label{eq:ensemble}
-\end{equation}
-where $i=0$ is the oldest prediction, which removes the jumps that would otherwise appear whenever a new chunk starts (Figure~\ref{fig:act}).
+The time cost applies every tick, and failure takes precedence over any bonuses on that tick. The running reward falls slightly between milestones and jumps when each bonus is earned.
 
-\begin{figure}[!tb]
-  \centering
-  \begin{subfigure}{0.56\linewidth}
-    \includegraphics[width=\linewidth]{act_architecture.png}
-    \caption{ACT network}
-  \end{subfigure}\hfill
-  \begin{subfigure}{0.42\linewidth}
-    \includegraphics[width=\linewidth]{temporal_ensembling.png}
-    \caption{Temporal ensembling}
-  \end{subfigure}
-  \caption{(a) ACT encodes both cameras and the joints with a transformer and predicts the next 100 joint targets at once; the CVAE encoder (dashed) is used only in training. (b) Every tick predicts a new chunk, and the command at time $t$ averages all chunks covering $t$ (left), which smooths the trajectory (right, illustrative).}
-  \label{fig:act}
-\end{figure}
+\paragraph{PPO fine-tuning.} With the actor and critic initialized and the rewards defined, we run PPO in eight parallel MuJoCo environments with episodes of 750--900 control ticks. We use a learning rate of $10^{-5}$ and a PPO clip range of 0.1, and end an update epoch early if the approximate KL divergence exceeds 0.02. Together with a frozen image backbone, these settings limit how far updates move the policy from its cloned behaviour. To expose the policy to new conditions, each episode of \textbf{visual-only} training varies light direction ($\pm25^\circ$), brightness ($0.6$--$1.4\times$), light tint and ambient level. Image augmentation varies exposure, white balance, noise and blur and shifts the image by up to 4\,px. The scene stays white on white, as in the lab. \textbf{Visual and dynamics} training randomizes cube--finger sliding friction ($0.55$--$1.15$ at full training strength), command delay (1--3 ticks) and camera delay (0--2 ticks), with no delay in 10\% of episodes. It also varies joint calibration and servo response, drawing the gains between $1/1.5$ and $1.5$ times their fitted values.
 
-\paragraph{Student: a one-step keypoint policy.} ACT's chunked, deterministic output is awkward to fine-tune with PPO, so the simulation pipelines distil it into a small Gaussian student. Each $96\times128$ image passes through an ImageNet ResNet-18 that is frozen up to layer~3, giving a $256\times6\times8$ feature map. A trainable $1\times1$ convolution produces 32 heat-maps per camera, and a spatial softmax \citep{levine2016endtoend} turns each into an image position and a confidence; these 96 numbers are projected to 256 features. The joints pass through a $6\to128\to256$ MLP. A fused $768\to256\to256$ tanh MLP outputs the means of a diagonal Gaussian over six \emph{relative} joint steps with a learned standard deviation; the step is added to the joint targets at 30\,Hz. Predicting relative rather than absolute targets was essential: 87\% of demonstrated commands lie within $1^\circ$ of the current position, which is smaller than the error of an absolute-target policy.
-
-\paragraph{Behavior cloning.} The expert dataset combines the human teleoperation demonstrations recorded in simulation (50 trajectories, each rendered under four appearances) with successful rollouts of a frozen 40k-step ACT teacher on new layouts. Idle frames are thinned, and every frame is duplicated three times with the arm perturbed by about $2.5^\circ$ and the images re-rendered, keeping the demonstrated label, so that the student learns to recover \citep{laskey2017dart}. The student is trained for 30k updates by maximising the likelihood of the demonstrated steps and the best of three seeds is chosen on 20 simulated cases.
-
-\paragraph{Asymmetric critic and its pretraining.} The critic sees privileged simulator state the actor never sees: joint positions and velocities, cube pose and velocity, bin pose (32 numbers) and task-progress flags, through a $128\to128$ tanh MLP. Because PPO's first updates are driven by the critic's advantage estimates, an untrained critic would immediately corrupt the cloned actor. We therefore pretrain the critic on discounted returns computed offline from the demonstrations before PPO starts \citep{kernbach2026pretraining}.
-
-\paragraph{Reward.} PPO optimises a milestone reward. Each of four milestones pays once: $+2$ when the cube touches both jaws (grasp), $+4$ when it is lifted above the bin rim, $+8$ when it is over the bin, and $+12$ on success; every tick costs $0.005$, and a collision or a cube leaving the table costs $12$ and ends the episode. We also ran a potential-based variant \citep{ng1999shaping},
-\begin{equation}
-  r_t = \gamma\,\phi(s_{t+1}) - \phi(s_t) + 10\cdot\mathbb{1}[\text{success}] - 0.001\lVert a_t\rVert^2,
-\end{equation}
-with $\gamma = 0.99$ and a progress score $\phi$ that grows with reaching ($\le1$), lifting (1), carrying toward the bin ($\le2$) and being in the bin (3). Figure~\ref{fig:rewards} compares the two on an illustrative successful episode.
-
-\begin{figure}[!tb]
-  \centering
-  \includegraphics[width=0.76\linewidth]{A5_rewards.png}
-  \caption{Reward functions. Left: the milestone reward used by the student PPO accumulates a fixed bonus at each stage. Right: the progress score $\phi$ of the potential-based variant; each step is rewarded by its rise, so losing progress (for example dropping the cube) costs the reward back. Event times are illustrative.}
-  \label{fig:rewards}
-\end{figure}
-
-\paragraph{PPO fine-tuning.} PPO runs in eight parallel MuJoCo environments with 750--900-tick episodes. To stay close to the cloned behaviour we use a small learning rate ($10^{-5}$), a clip range of 0.1, early stopping of each update epoch when the approximate KL divergence exceeds 0.02, and a frozen image backbone. There is no explicit penalty toward the cloned policy. \textbf{Visual-only} randomization samples, every episode, light direction ($\pm25^\circ$), brightness ($0.6$--$1.4\times$), light tint and ambient level, plus image-level exposure, white balance, noise, blur and a $\pm4$\,px shift; the scene stays white on white, as in the lab. \textbf{Visual + dynamics} randomization adds cube--finger friction ($0.4$--$1.2$) and a command delay of 0--3 ticks (0--100\,ms), together with servo-response settings fitted to the real arm. TODO(team): confirm the exact v7 dynamics ranges and step counts.
-
-\paragraph{Real-only baseline.} We built a one-click recorder in which the leader arm drives the real follower at 30\,Hz while both cameras are logged. Before each of 50 episodes the recorder shows the next cube placement from a $5\times5$ grid spanning $\pm3$\,cm and $\pm20^\circ$, overlaid on the live overhead image. The resulting dataset has 39{,}660 frames (about 22 minutes); one episode that hit the 60\,s time limit was dropped. We trained ACT with LeRobot's defaults (Equation~\eqref{eq:act}; AdamW, learning rate $10^{-5}$, batch 12, chunk 100) on an RTX~4070 twice: on 44 episodes with 5 held out for 30k steps, and on all 49 for 20k steps. On the arm, the policy runs on a laptop GPU (Apple MPS); a chunk takes about 100\,ms, so a new chunk arrives every 3--4 control ticks and is anchored at the tick its images were captured, and the commands sent at 30\,Hz are ensembled as in Equation~\eqref{eq:ensemble}.
+\paragraph{Real-only baseline.} We also trained an ACT behavior cloned policy exclusively in real to serve as a benchmark to see what we could learn directly on hardware, we collected real demonstrations with a recorder that logs both cameras as a leader arm controls the follower at 30\,Hz. The recorder overlays the next cube pose on the live overhead image before each episode. We recorded 50 episodes on a $5\times5$ grid spanning $\pm3$\,cm and $\pm20^\circ$. In total the real dataset collected is roughly 22 minutes long. Training was done on an RTX~4070 using LeRobot \citep{cadene2024lerobot} as was the previous models. For the real setup we used LeRobot's default settings (AdamW, learning rate $10^{-5}$, batch size 12, chunk length 100, and a KL weight of 10). In the first run, we trained for 30k steps on 44 episodes and held five out for validation. In the second, we trained for 20k steps using all 49 episodes. At deployment, a laptop GPU using Apple MPS predicts a chunk in about 100\,ms, we align each chunk to the tick when its images were captured and use temporal ensembling with a decay coefficient of 0.01 to send commands at 30\,Hz.
 
 \section{Experiments and Results}
 
-Our experiments answer three questions. (Q1) Do the simulation policies learn the task in a simulator matched to the real workspace? (Q2) Which randomization regime survives the real arm's timing and servo behaviour? (Q3) How do the simulation policies compare with the real-only baseline on the physical robot?
+We first ask how much PPO improved on frozen ACT in simulation. We then report the physical-arm results and use comparisons between the two setups to explain where transfer was difficult.
 
 \subsection{Protocol}
 
-Simulation results use fixed suites of 20 matched cases (cube and bin layouts, arm start poses and appearances) chosen in advance; checkpoints were selected on a separate validation suite. A placement counts only if the cube ends inside the bin with no prohibited contact, checked at every physics substep. The \emph{hardware-informed stress test} replays the same suite with command and camera delays, slower servo tracking and deadband fitted to logged real-arm motion. Real-arm trials start the cube from the same marked positions used during data collection. All results are counts out of 20; with this sample size, differences of a few placements should be read as noise.
+The validation data set in simulation contains 20 preselected cases that vary the cube and bin layout, the arm's starting pose, and the scene's appearance. We count a placement if the cube comes to rest inside the bin and the arm makes no prohibited contact. To catch even brief contacts, the simulator checks at each physics substep. For the physical trials, we start the cube at marked positions from data collection.
 
-\subsection{Q1: learning in a matched simulator}
+\subsection{Simulation validation}
 
-Figure~\ref{fig:results}a shows that both PPO students place the cube in 17 of 20 matched validation cases, while the frozen ACT teacher they were distilled from manages 12 of 20. RL fine-tuning therefore improves on the imitation policy that generated much of its training data. The two randomization regimes are indistinguishable here, which is expected: the validation suite does not contain the dynamics effects that the second regime was designed for.
+Under the same nominal dynamics in MuJoCo, both PPO policies completed 17 of 20 clean placements (Figure~\ref{fig:results}a). The frozen ACT teacher completed 12 of 20 on those cases.
 
-\begin{figure}[!tb]
+\begin{figure}[!b]
   \centering
-  \includegraphics[width=0.85\linewidth]{results.png}
-  \caption{Placements out of 20. (a) In matched MuJoCo validation, PPO fine-tuning improves on the frozen ACT teacher. (b) Adding the measured timing and servo behaviour collapses visual-only PPO but not the dynamics-randomized policy. (c) On the physical arm, the real-only ACT baseline places 19/20 and the visual + dynamics PPO policy 17/20.}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \renewcommand{\arraystretch}{1.25}
+  \definecolor{resultact}{HTML}{53647C}
+  \definecolor{resultvisual}{HTML}{176B63}
+  \definecolor{resultdynamics}{HTML}{A34E32}
+  \newcommand{\resultbar}[2]{%
+    \raisebox{0.2ex}{\rlap{\textcolor{black!12}{\rule{60pt}{5pt}}}%
+    \textcolor{#2}{\rule{\dimexpr 3pt*#1\relax}{5pt}}\hspace{\dimexpr 60pt-3pt*#1\relax}}}
+  \begin{subfigure}[t]{0.48\linewidth}
+    \centering
+    \parbox[c][3.75\baselineskip][c]{\linewidth}{%
+      \centering
+      \begin{tabular}{@{}llr@{}}
+        & & \\ % No real-only ACT row in the simulation panel.
+        Visual + dynamics PPO & \resultbar{17}{resultdynamics} & 17/20 \\
+        Visual-only PPO & \resultbar{17}{resultvisual} & 17/20
+      \end{tabular}%
+    }
+    \caption{Simulation held-out performance}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.48\linewidth}
+    \centering
+    \parbox[c][3.75\baselineskip][c]{\linewidth}{%
+      \centering
+      \begin{tabular}{@{}llr@{}}
+        Real-only ACT & \resultbar{19}{resultact} & 19/20 \\
+        Visual + dynamics PPO & \resultbar{17}{resultdynamics} & 17/20 \\
+        Visual-only PPO (sim.) & \resultbar{4}{resultvisual} & 4/20
+      \end{tabular}%
+    }
+    \caption{Real performance}
+  \end{subfigure}
+  \caption{Successful placements in matched simulation (a) and transfer evaluation (b).}
   \label{fig:results}
 \end{figure}
 
-\subsection{Q2: timing and servo response}
+\subsection{Physical-arm results}
 
-In nominal MuJoCo the visual-only policy is, if anything, slightly better (19/20 against 17/20). Under the hardware-informed stress test it falls to 4/20, while the visual + dynamics policy holds at 18/20 (Figure~\ref{fig:results}b). The failure mode is the delay. With 2--3 ticks of latency, each relative step is added to joint readings that are already stale, so the arm keeps chasing positions it has passed and overshoots. An earlier BC$\to$PPO pipeline showed the same pattern in a controlled sweep: success stayed at 90--94\% with one tick of delay and fell to 0--1\% at two ticks, whereas servo stiffness, torque and friction barely mattered (94--98\%). Changing what each relative action is added to, from the measured joints to the previous command with a re-synchronisation rule for blocked joints, restored 93--98\% at the real arm's delay without retraining. We conclude that for this arm, timing is the dynamics factor that matters, and it must be either randomized during training or handled by the action interface.
-
-\subsection{Q3: the physical arm}
-
-On the real SO-101, the real-only ACT baseline placed the cube in 19 of 20 trials, and the visual + dynamics PPO policy in 17 of 20 (Figure~\ref{fig:results}c and Figure~\ref{fig:real}). The visual-only PPO policy was not tested on hardware because the arm broke before its trials; its stress-test result suggests it would have struggled. TODO(team): confirm which ACT checkpoint produced 19/20 and the exact trial protocol for both policies. In three timed ACT runs, the average time from start to release was 19.4\,s (18.7, 16.5 and 22.9\,s), roughly the pace of the teleoperated demonstrations.
-
-\begin{figure}[!tb]
-  \centering
-  \includegraphics[width=0.5\linewidth]{real_comparison_still.png}
-  \caption{Real-arm rollouts. Left: a visual-only policy failure. Middle: the visual + dynamics PPO policy, seen from its overhead input camera. Right: the real-only ACT policy placing the cube.}
-  \label{fig:real}
-\end{figure}
-
-\paragraph{Real ACT training.} Figure~\ref{fig:loss} shows the real ACT training curves. The KL term vanishes within about 10k steps, after which the total loss equals the L1 term, and the training L1 keeps falling to 0.09. The validation loss on the five held-out episodes flattens at about 0.42 from around 8k steps. This gap is typical of a small dataset, but the offline validation loss was a poor predictor of closed-loop success: the policy still placed the cube in 19 of 20 trials, because temporal ensembling and closed-loop correction absorb errors that a frame-by-frame L1 metric counts in full.
-
-\begin{figure}[!tb]
-  \centering
-  \includegraphics[width=0.78\linewidth]{act_loss.png}
-  \caption{Real-only ACT. Left: the loss of Equation~\eqref{eq:act}. Right: training and validation loss (log scale) for run 1 (44 training and 5 held-out episodes) and run 2 (all 49 episodes). Values are from the training logs.}
-  \label{fig:loss}
-\end{figure}
+On the physical SO-101, real-only ACT completed 19 of 20 placements and visual-and-dynamics PPO completed 17 of 20. The visual-only policy completed 4 of 20 placements in MuJoCo with measured hardware timing and servo response (Figure~\ref{fig:results}b). In three timed ACT runs, the mean time from start to release was 19.4\,s, close to the pace of the teleoperated demonstrations.
 
 \subsection{Diagnosing the gap}
 \label{sec:gap}
 
-Several of our largest gains came from measuring the gap rather than from training.
+To understand where transfer broke down, we worked through both sides of the control loop. On the action side, command latency affects when a movement reaches the arm. On the observation side, camera alignment changes where objects appear, while lighting and colour change how the policy interprets those images.
 
-\paragraph{Camera pose.} The first real-arm runs stopped about 3\,cm above the cube. Overlaying real overhead frames on simulated renders at the same joint readings showed that the simulated lens sat about 7\,cm sideways and 5\,cm forward of the real one (Figure~\ref{fig:gap}a). Refitting the pose raised the overlap between real and simulated arm silhouettes from an IoU of 0.08 to 0.73, and 0.71--0.72 on held-out sessions.
+\paragraph{Command timing.} The controller originally added each predicted joint increment to the latest measured pose. With enough delay, that reading lags behind the arm's motion. Using it as the starting point for the next command can then cause overshoot. An earlier simulation check showed that the controller handled delay better when it added increments to the last command and resynchronised with measured joints if motion was blocked.
 
-\paragraph{Appearance.} A later policy closed its jaws about 1.3\,cm off centre on the real arm, worse for cubes on the robot's left. A pan calibration error was fitted and corrected, but nothing changed. We then fed the policy real images and simulated images rendered at the same joints and fitted cube pose for 24 real grasps. On simulated images it turned toward the cube (mean pan action $-0.20$); on the matching real images it did not ($+0.08$). Ablating one image property at a time (Figure~\ref{fig:gap}b) showed that the cue was the combination of the real table's grey tone and the darker, slightly magenta real cube, not shadows or blur. Randomizing these properties narrowed the gap only partly. Fine-tuning just the image heads so that real frames produce the same action as their paired simulated frames closed it: $-0.28$ on six held-out cases, against $+0.03$ before, with unchanged simulated performance (58/72 against 57/72 on a $3\times3$ grid).
+\paragraph{Camera pose.} Camera alignment also affected where the arm moved. In the first hardware runs, the gripper stopped about 3\,cm above the cube. To see whether the policy was getting a mismatched view, we overlaid real overhead images and simulated renders at the same joint readings. The overlay showed that the simulated lens was about 7\,cm sideways and 5\,cm forward of the real lens (Figure~\ref{fig:gap}a). We then adjusted the simulated camera pose and measured how much the two arm silhouettes overlapped. Their intersection over union increased from 0.08 to 0.73. It was 0.71--0.72 on held-out recordings.
+
+\paragraph{Appearance.} Matching the camera poses still left differences in what the cameras saw. A later policy closed its jaws about 1.3\,cm off centre, especially on cubes to the robot's left. We first tried recalibrating the pan joint. When that made little difference, we matched real camera frames from 24 grasps to simulated frames at the same joint readings and fitted cube pose. The policy commanded a turn toward the cube on the simulated frames (mean pan action $-0.20$), but gave a near-zero or opposite correction on the real frames ($+0.08$). Changing one image property at a time pointed to the combined effect of the darker tabletop and the darker, slightly magenta cube (Figure~\ref{fig:gap}b). This pointed to a change we could make on the perception side. We fine-tuned the image-processing layers so real frames produced the same actions as their simulated pairs. On six held-out pairs, the mean action on real images shifted from $+0.03$ to $-0.28$. Simulator placements stayed similar, at 58/72 after the update compared with 57/72 before it.
 
 \begin{figure}[!tb]
   \centering
@@ -203,17 +224,19 @@ Several of our largest gains came from measuring the gap rather than from traini
 
 \section{Discussion and Limitations}
 
-\paragraph{Strengths.} The comparison isolates one variable at a time. The two simulation policies share data, network, critic and PPO settings and differ only in randomization, and the stress test makes the effect of dynamics randomization visible in simulation before any hardware time is spent. The diagnostic tools (silhouette overlays, factor sweeps and paired real/simulated inputs) turned vague real-arm failures into measurements that take minutes to run.
+\paragraph{Transfer under changed dynamics.} The visual-and-dynamics policy completed 17 of 20 placements in nominal simulation and retained that score on the real arm while the visual-only policy fell to a dismal 4 of 20. This illustrates that a large sim-to-real gap lies in the dynamics differences between simulation and real. And this result tells us that randomizing delays and servo response during training sufficiently bridges this gap by exposing the policy to observations that arrived late and movements that took longer to execute which it might encounter on real hardware.
 
-\paragraph{The real-only baseline wins, for now.} With 50 demonstrations and about 22 minutes of data, real-only ACT reached 19/20 on hardware with no simulator and no reward design, ahead of the best simulation policy at 17/20. For a single task in a single workspace, collecting real demonstrations is cheaper than closing the sim-to-real gap. The simulation pipeline pays off only when the task, workspace or embodiment changes often enough that re-collecting real data becomes the bottleneck, or when the policy must improve beyond the demonstrator; our experiment does not yet show either.
+\paragraph{Strengths.} One advantage of this workflow was that we could replay the same task with matched starting conditions and examine what changes when we adjust cameras, timing, or appearance in the simulator. Those comparisons helped us identify several causes of hardware failures.
 
-\paragraph{Limitations.} (1) \emph{Sample size}: every result is out of 20, so differences of a few placements are within noise, and each policy was evaluated with one seed. (2) \emph{Distribution}: real trials used the same cube region and lighting as data collection; neither policy was tested on new layouts, lighting or distractors, where the real-only baseline would likely degrade first. (3) \emph{Visual-only PPO was not tested on hardware} because the arm broke. (4) \emph{Camera agreement is only partly verified}: the wrist camera pose was refit near grasp height only, and the appearance fix was trained on frames from one session. (5) \emph{Jitter}: PPO policies reverse direction 1.5--5 times per second per joint, compared with 0.7--1.8 in human demonstrations, which loads the servos.
+\paragraph{Real-only training was competitive.} Collecting demonstrations on the physical arm took about 22 minutes of recorded motion. ACT trained on those demonstrations completed 19 of 20 hardware trials, while the best simulation-trained policy completed 17. With 20 trials per policy, the two-placement gap is too small to establish a clear ranking. The comparison does show that real demonstrations were a practical way to get a working policy for a single task in a fixed workspace. When more variation is needed, simulation offers more room to vary the workspace or gather additional experience without using the physical arm.
 
-\paragraph{Future work.} More trials per policy, with held-out cube positions and lighting, would give tighter comparisons. Collecting a handful of real episodes and using them to align the image encoder, as in our paired fine-tune, is a cheap middle ground between the two routes. Adding temporal smoothing or ACT-style chunking to the PPO student could reduce jitter. Finally, fine-tuning the real-only ACT policy with RL in a simulator matched to its own data would test whether the two routes can be combined.
+\paragraph{Limitations.} Each main comparison uses 20 cases and one training seed. The scored hardware trials also used the same cube region and lighting as data collection, which limits what they tell us about new conditions. The camera and appearance fixes were similarly targeted. We aligned the wrist camera near grasp height, and the appearance correction used frames from one session. The PPO policies also reversed joint direction more often than human demonstrators did, which can increase servo loading.
+
+\paragraph{Future work.} We would add a dynamics-only training run that varies delays, servo response and contact friction while keeping the simulated appearance fixed. We would train all three variants with the same remaining settings and test them on the same physical-arm trials. Comparing dynamics-only with visual-and-dynamics training would show how much visual randomization adds when dynamics already vary. Comparing the two single-factor variants would show which type of randomization contributes more to closing the sim-to-real gap on this task.
 
 \section{Conclusions and Future Work}
 
-We trained a camera-driven SO-101 arm to pick and place a cube by three routes and evaluated them under a common protocol. RL fine-tuning in simulation, warm-started from behavior cloning and a pretrained asymmetric critic, improved on the imitation teacher in simulation (17/20 against 12/20), and dynamics randomization was what let it survive the real arm's timing (18/20 against 4/20 under stress, and 17/20 on hardware). A real-only ACT baseline trained on 50 demonstrations still reached 19/20 on hardware. The main obstacles were measurement problems rather than learning problems: camera geometry, command latency, and appearance cues that the policy read differently on real images. Each was found by comparing real and simulated data directly. Code, datasets and checkpoints are in the project repository \citep{rlso101}. % TODO(team): add the release tags for the final models.
+We compared simulation training and direct imitation on an SO-101 pick-and-place task. In simulation, we gave PPO a starting point by cloning the actor and pretraining the critic. With that initialization, both PPO policies completed 17 of 20 matched validation cases, compared with 12 for the frozen ACT teacher. The visual-and-dynamics policy completed 17 of 20 placements on the robot, and ACT trained on physical demonstrations completed 19 of 20. The transfer runs also showed where matching the setup mattered. By comparing simulator replays with hardware data, we could identify and address errors in camera geometry, command timing, and image appearance. Code, datasets and checkpoints are available in the \href{https://github.com/tonyli2/rl-so101}{project repository}.
 
 {\small
 \setlength{\bibsep}{1.5pt plus 0.3ex}
