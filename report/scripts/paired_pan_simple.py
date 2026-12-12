@@ -9,9 +9,9 @@ plt.rcParams.update({"font.family": "serif", "font.serif": ["Times New Roman", "
 
 # Mean pan action over the 24 paired cases (v5 400k). - = toward the robot's left = toward the cube.
 sim = [("unchanged", -0.20, "base"), ("+ darker table", -0.13, "one"),
-       ("+ real cube colour", -0.16, "one"), ("+ all real-like changes", -0.01, "both")]
+       ("+ real cube color", -0.16, "one"), ("+ all real-like changes", -0.01, "both")]
 real = [("unchanged", 0.08, "base"), ("+ white table", -0.03, "one"),
-        ("+ sim cube colour", -0.03, "one"), ("+ both", -0.15, "both")]
+        ("+ sim cube color", -0.03, "one"), ("+ both", -0.15, "both")]
 colour = {"base": "#4A5568", "one": "#A0AEC0", "both": "#C05621"}
 
 gap = 0.6
