@@ -219,10 +219,10 @@ To understand where transfer broke down, we worked through both sides of the con
     \caption{Real frame blended with the simulated render, old and refit camera pose}
   \end{subfigure}\hfill
   \begin{subfigure}{0.48\linewidth}
-    \includegraphics[width=\linewidth]{paired_pan.png}
-    \caption{Pan action under single image changes}
+    \includegraphics[width=\linewidth]{paired_pan_simple.pdf}
+    \caption{Policy's pan action on the same scenes, real vs.\ simulated images}
   \end{subfigure}
-  \caption{Two measured gaps. (a) With the old camera pose the simulated arm and bin sit visibly offset from the real ones; the refit pose aligns them. (b) The policy's corrective pan on paired real and simulated inputs, with one image property changed at a time: brightness and cube colour together are the cue.}
+  \caption{Two measured gaps. (a) With the old camera pose the simulated arm and bin sit visibly offset from the real ones; the refit pose aligns them. (b) Mean pan action just before grasp on 24 scenes, given as real images and as simulated renders at the same joint readings; negative turns toward the cube (correct). Only changing table brightness and cube colour together (orange) switches between the simulated and real behaviour.}
   \label{fig:gap}
 \end{figure}
 
@@ -236,7 +236,7 @@ To understand where transfer broke down, we worked through both sides of the con
 
 \paragraph{Limitations.} Each main comparison uses 20 cases and one training seed. The scored hardware trials also used the same cube region and lighting as data collection, which limits what they tell us about new conditions. The camera and appearance fixes were similarly targeted. We aligned the wrist camera near grasp height, and the appearance correction used frames from one session. The PPO policies also reversed joint direction more often than human demonstrators did, which can increase servo loading.
 
-\paragraph{Future work.} We would add a dynamics-only training run that varies delays, servo response and contact friction while keeping the simulated appearance fixed. We would train all three variants with the same remaining settings and test them on the same physical-arm trials. Comparing dynamics-only with visual-and-dynamics training would show how much visual randomization adds when dynamics already vary. Comparing the two single-factor variants would show which type of randomization contributes more to closing the sim-to-real gap on this task.
+\paragraph{Future work.} We would add a dynamics-only training run that varies delays, servo response and contact friction while keeping the simulated appearance fixed. We would train all three variants with the same remaining settings and test them on the same physical-arm trials. Comparing the variants would show how much each type of randomization contributes to closing the sim-to-real gap. We would also mix real and simulated data in training, for example by co-training the student on simulated rollouts together with the 50 real demonstrations, so the policy sees real images and dynamics directly while simulation still supplies variety.
 
 \section{Conclusions}
 
